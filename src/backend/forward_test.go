@@ -283,3 +283,33 @@ func TestSOCKSAuthenticationFailure(t *testing.T) {
 		t.Fatal("wrong credentials accepted")
 	}
 }
+
+// TestDirectUpstreamDial verifies an empty proxy dials the target TCP port without SOCKS.
+func TestDirectUpstreamDial(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	port := listener.Addr().(*net.TCPAddr).Port
+	accepted := make(chan struct{}, 1)
+	go func() {
+		connection, acceptErr := listener.Accept()
+		if acceptErr == nil {
+			connection.Close()
+			accepted <- struct{}{}
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	connection, metrics, err := dialUpstreamWithMetrics(ctx, Proxy{}, "127.0.0.1", port)
+	if err != nil || connection == nil || !metrics.OK {
+		t.Fatal(err, metrics)
+	}
+	connection.Close()
+	select {
+	case <-accepted:
+	case <-time.After(time.Second):
+		t.Fatal("direct dial did not reach target")
+	}
+}

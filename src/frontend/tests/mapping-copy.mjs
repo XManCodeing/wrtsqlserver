@@ -107,8 +107,9 @@ assert.equal(events.length, successEvents + 1)
 
 const validCalls = calls.length
 await model.copyMapping({ ...original, proxyId: '' })
-assert.equal(calls.length, validCalls, '无效输入不发送请求')
-assert.match(model.operationError.value, /请选择 SOCKS5 代理/)
+assert.equal(calls.length, validCalls + 1, '空代理表示直连，应允许复制')
+assert.equal(calls.at(-1).body.proxyId, '')
+assert.equal(model.operationError.value, '')
 assert.match(component, /:loading="busy\[row.id\] === 'copy'" :disabled="!!busy\[row.id\]" @click="copyMapping\(row\)"/)
 assert.match(component, /暂无映射，新增后自动启用/)
 console.log('mapping copy tests passed')

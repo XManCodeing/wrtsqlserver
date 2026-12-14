@@ -45,7 +45,7 @@ async function save(): Promise<void> {
     allowedCIDRs: cidrText.value.split(/[\n,]+/).map(value => value.trim()).filter(Boolean),
   }
   error.value = validateMapping(input)
-  if (!error.value && !props.proxies.some(proxy => proxy.id === input.proxyId)) error.value = '所选代理已不存在，请重新选择。'
+  if (!error.value && input.proxyId && !props.proxies.some(proxy => proxy.id === input.proxyId)) error.value = '所选代理已不存在，请重新选择。'
   if (error.value) return
   saving.value = true
   try {
@@ -86,14 +86,15 @@ defineExpose({ open })
       <p v-else class="field-help compact-help">Docker bridge 模式需监听 0.0.0.0，并发布对应的容器端口才能从 LAN 访问；发布方式见页面上方说明。不能绑定宿主机 LAN IP。</p>
       <el-alert v-if="draft.listenHost.trim() === '0.0.0.0'" title="将监听所有 IPv4 接口，请仅允许可信来源网段。" type="warning" :closable="false" show-icon class="setup-alert" />
       <div class="form-grid host-port">
-        <el-form-item label="目标主机" required><el-input v-model="draft.targetHost" placeholder="由 SOCKS5 代理访问的主机名或 IP" /></el-form-item>
+        <el-form-item label="目标主机" required><el-input v-model="draft.targetHost" placeholder="目标主机名或 IP；可直连或经 SOCKS5" /></el-form-item>
         <el-form-item label="目标端口" required><el-input-number v-model="draft.targetPort" :min="1" :max="65535" controls-position="right" /></el-form-item>
       </div>
       <div class="form-grid host-port">
-        <el-form-item label="SOCKS5 代理" required>
-          <el-select v-model="draft.proxyId" placeholder="选择代理" :disabled="!proxies.length">
+        <el-form-item label="SOCKS5 代理">
+          <el-select v-model="draft.proxyId" clearable placeholder="留空为直连">
             <el-option v-for="proxy in proxies" :key="proxy.id" :label="proxy.name" :value="proxy.id" />
           </el-select>
+          <div class="field-help">可不选；留空时由本机直连目标，不经 SOCKS5。</div>
         </el-form-item>
         <el-form-item label="最大连接数" required><el-input-number v-model="draft.maxConnections" :min="1" :max="4096" controls-position="right" /></el-form-item>
       </div>
@@ -105,7 +106,7 @@ defineExpose({ open })
     </el-form>
     <template #footer>
       <el-button :disabled="saving" @click="visible = false">取消</el-button>
-      <el-button type="primary" :loading="saving" :disabled="!proxies.length" @click="save">保存映射</el-button>
+      <el-button type="primary" :loading="saving" @click="save">保存映射</el-button>
     </template>
   </el-dialog>
 </template>

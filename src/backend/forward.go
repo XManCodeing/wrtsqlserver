@@ -138,7 +138,7 @@ func (runtime *Runtime) forward(client net.Conn) {
 		<-runtime.slots
 	}()
 	ctx, cancel := context.WithTimeout(runtime.ctx, 10*time.Second)
-	upstream, err := dialSOCKS(ctx, runtime.proxy, runtime.mapping.TargetHost, runtime.mapping.TargetPort)
+	upstream, err := dialUpstream(ctx, runtime.proxy, runtime.mapping.TargetHost, runtime.mapping.TargetPort)
 	cancel()
 	if err != nil {
 		runtime.mu.Lock()

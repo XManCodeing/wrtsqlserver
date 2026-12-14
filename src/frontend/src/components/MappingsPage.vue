@@ -48,7 +48,10 @@ watch(() => filtered.value.length, total => { page.value = Math.min(page.value, 
  * @param id 代理标识。
  * @returns 名称或不可用提示。
  */
-function proxyName(id: string): string { return props.proxies.find(proxy => proxy.id === id)?.name ?? '代理不可用' }
+function proxyName(id: string): string {
+  if (!id) return '直连'
+  return props.proxies.find(proxy => proxy.id === id)?.name ?? '代理不可用'
+}
 
 /** 单次创建停用副本；不携带原 ID、监听状态、连接数或历史记录。
  * @param record 原映射快照。
@@ -83,7 +86,9 @@ async function act(record: MappingRecord, action: 'toggle' | 'delete' | 'test'):
   try {
     const title = action === 'test' ? '测试连通性' : action === 'delete' ? '删除映射' : record.enabled ? '停用映射' : '启用映射'
     const message = action === 'test'
-      ? '将通过所选 SOCKS5 代理建立一次目标 TCP 连接，不发送数据库查询。确认测试？'
+      ? (record.proxyId
+        ? '将通过所选 SOCKS5 代理建立一次目标 TCP 连接，不发送应用层请求。确认测试？'
+        : '将由本机直连目标端口建立一次 TCP 连接，不发送应用层请求。确认测试？')
       : action === 'delete' ? '删除后无法恢复，该映射已有连接将受影响。其他映射和容器不重启。'
         : '此操作仅重新应用该映射，已有连接可能中断；其他映射和容器不重启。'
     try { await ElMessageBox.confirm(message, title, { confirmButtonText: title, cancelButtonText: '取消', type: action === 'test' ? 'info' : 'warning' }) }
@@ -119,11 +124,11 @@ async function act(record: MappingRecord, action: 'toggle' | 'delete' | 'test'):
 
 <template>
   <section>
-    <header class="page-heading"><div><h1>端口映射</h1><p>将本地 TCP 入口通过 SOCKS5 转发至指定目标。</p></div>
-      <el-button type="primary" :disabled="!proxies.length || loading" @click="editor?.open()">新增映射</el-button>
+    <header class="page-heading"><div><h1>端口映射</h1><p>将本地 TCP 入口直连或经 SOCKS5 转发至指定目标。</p></div>
+      <el-button type="primary" :disabled="loading" @click="editor?.open()">新增映射</el-button>
     </header>
     <el-alert v-if="!proxies.length && !loading" type="info" :closable="false" show-icon class="setup-alert">
-      <template #title>先配置 SOCKS5 代理，再创建端口映射。</template>
+      <template #title>尚未配置 SOCKS5 代理；映射可直连目标，也可稍后添加代理再选用。</template>
       <el-button link type="primary" @click="emit('createProxy')">创建代理</el-button>
     </el-alert>
     <el-alert v-if="operationError" :title="operationError" type="error" show-icon class="global-error" @close="operationError = ''" />

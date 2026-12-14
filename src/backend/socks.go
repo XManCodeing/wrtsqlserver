@@ -11,11 +11,40 @@ import (
 	"time"
 )
 
+// dialDirect connects straight to host:port without a SOCKS hop.
+func dialDirect(ctx context.Context, host string, port int) (net.Conn, error) {
+	dialer := net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	connection, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+	if err != nil {
+		return nil, errors.New("direct target connection failed")
+	}
+	return connection, nil
+}
+
+// dialUpstream connects via SOCKS when endpoint is set; otherwise dials the target directly.
+func dialUpstream(ctx context.Context, endpoint Proxy, host string, port int) (net.Conn, error) {
+	connection, _, err := dialUpstreamWithMetrics(ctx, endpoint, host, port)
+	return connection, err
+}
+
 // dialSOCKS connects through endpoint with remote DNS and optional RFC1929 credentials.
 // ctx bounds both TCP dialing and the complete handshake; returned streams have no deadline.
 func dialSOCKS(ctx context.Context, endpoint Proxy, host string, port int) (net.Conn, error) {
 	connection, _, err := dialSOCKSWithMetrics(ctx, endpoint, host, port)
 	return connection, err
+}
+
+// dialUpstreamWithMetrics returns the upstream tunnel plus optional SOCKS endpoint metrics.
+// An empty endpoint (no proxy) dials the target directly; Proxy metrics are then reported OK with 0 ms.
+func dialUpstreamWithMetrics(ctx context.Context, endpoint Proxy, host string, port int) (net.Conn, ProxyConnectivity, error) {
+	if endpoint.Host == "" {
+		connection, err := dialDirect(ctx, host, port)
+		if err != nil {
+			return nil, ProxyConnectivity{Error: err.Error()}, err
+		}
+		return connection, ProxyConnectivity{OK: true}, nil
+	}
+	return dialSOCKSWithMetrics(ctx, endpoint, host, port)
 }
 
 // dialSOCKSWithMetrics returns the same tunnel plus endpoint dialing/authentication metrics.

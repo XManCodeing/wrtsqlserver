@@ -34,7 +34,7 @@ const uptime = computed(() => {
     <section class="panel overview-section">
       <div class="section-heading"><h2>{{ failures.length ? '需要关注' : '配置与状态' }}</h2><el-button link type="primary" @click="emit('navigate', proxyCount ? 'mappings' : 'proxies')">{{ proxyCount ? '查看映射' : '配置代理' }}</el-button></div>
       <el-table v-if="failures.length" :data="failures" row-key="id"><el-table-column prop="name" label="映射" width="200" /><el-table-column label="错误信息"><template #default="{ row }">{{ safeMessage(row.lastError || '运行异常，请检查配置') }}</template></el-table-column></el-table>
-      <p v-else class="muted">{{ !status ? '正在等待服务状态。' : !proxyCount ? '从创建 SOCKS5 代理开始，然后添加端口映射。' : !mappings.length ? '代理已就绪，创建映射并手动启用即可开始转发。' : '当前没有异常映射。已启用映射每分钟检查连通性，历史见端口映射。' }}</p>
+      <p v-else class="muted">{{ !status ? '正在等待服务状态。' : !mappings.length ? '创建端口映射即可开始转发；SOCKS5 代理可选，不选则直连目标。' : '当前没有异常映射。已启用映射每分钟检查连通性，历史见端口映射。' }}</p>
     </section>
   </section>
 </template>

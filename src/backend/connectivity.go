@@ -138,13 +138,13 @@ func (app *App) runConnectivityJob(runtime *Runtime) {
 	app.recordConnectivity(runtime, point)
 }
 
-// probeConnectivity returns one timestamped SOCKS CONNECT result within ten seconds.
+// probeConnectivity returns one timestamped upstream CONNECT result within ten seconds.
 // parent controls cancellation; runtime supplies the immutable endpoint and target.
 func probeConnectivity(parent context.Context, runtime *Runtime) ConnectivityPoint {
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
-	connection, proxy, err := dialSOCKSWithMetrics(ctx, runtime.proxy, runtime.mapping.TargetHost, runtime.mapping.TargetPort)
+	connection, proxy, err := dialUpstreamWithMetrics(ctx, runtime.proxy, runtime.mapping.TargetHost, runtime.mapping.TargetPort)
 	finished := time.Now()
 	point := ConnectivityPoint{CheckedAt: finished.UnixMilli(), OK: err == nil, LatencyMs: finished.Sub(started).Milliseconds(), Proxy: proxy}
 	if err != nil {

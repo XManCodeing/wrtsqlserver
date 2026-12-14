@@ -29,7 +29,7 @@ type ProxyInput struct {
 	ClearPassword bool   `json:"clearPassword"`
 }
 
-// Mapping defines an IPv4 listener and a remotely resolved SOCKS5 destination.
+// Mapping defines an IPv4 listener and a destination reached directly or via SOCKS5.
 type Mapping struct {
 	ID             string   `json:"id"`
 	Name           string   `json:"name"`
@@ -139,14 +139,18 @@ func validateMapping(mapping Mapping, cfg Config, apiAddr string) error {
 	if apiPort == fmt.Sprint(mapping.ListenPort) {
 		return errors.New("mapping port conflicts with management port")
 	}
-	found := false
-	for _, proxy := range cfg.Proxies {
-		if proxy.ID == mapping.ProxyID {
-			found = true
+	// Empty proxyId means direct TCP to the target from this host; no SOCKS hop.
+	if mapping.ProxyID != "" {
+		found := false
+		for _, proxy := range cfg.Proxies {
+			if proxy.ID == mapping.ProxyID {
+				found = true
+				break
+			}
 		}
-	}
-	if !found {
-		return errors.New("proxyId does not exist")
+		if !found {
+			return errors.New("proxyId does not exist")
+		}
 	}
 	for _, existing := range cfg.Mappings {
 		// Disabled copies retain their endpoint without reserving it; all safety checks above still apply.

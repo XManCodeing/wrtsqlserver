@@ -145,6 +145,11 @@ func TestInputBoundaries(t *testing.T) {
 	if err := validateMapping(base, cfg, "127.0.0.1:8080"); err != nil {
 		t.Fatal(err)
 	}
+	direct := base
+	direct.ProxyID = ""
+	if err := validateMapping(direct, cfg, "127.0.0.1:8080"); err != nil {
+		t.Fatal("empty proxyId must allow direct dial", err)
+	}
 	cases := []func(*Mapping){
 		func(value *Mapping) { value.ListenHost = "8.8.8.8" }, func(value *Mapping) { value.ListenHost = "localhost" },
 		func(value *Mapping) { value.ListenHost = "::1" }, func(value *Mapping) { value.ListenPort = 8080 },

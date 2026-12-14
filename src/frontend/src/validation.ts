@@ -87,7 +87,6 @@ export function validateMapping(input: MappingInput): string {
   if (!isListenHost(input.listenHost)) return '监听地址仅支持私网 IPv4、回环 IPv4 或 0.0.0.0。'
   if (!isHost(input.targetHost)) return '请输入有效目标主机名或 IP，不包含协议和端口。'
   if (!isPort(input.listenPort) || !isPort(input.targetPort)) return '端口必须为 1–65535 的整数。'
-  if (!input.proxyId) return '请选择 SOCKS5 代理。'
   if (!Number.isInteger(input.maxConnections) || input.maxConnections < 1 || input.maxConnections > 4096) return '连接上限必须为 1–4096 的整数。'
   if (!input.allowedCIDRs.length || input.allowedCIDRs.length > 64 || input.allowedCIDRs.some(cidr => !isCIDR(cidr))) return '请填写 1–64 条 IPv4 CIDR，每行一条；不支持 IPv6 或 /0。'
   return ''
