@@ -84,20 +84,18 @@ async function act(record: MappingRecord, action: 'toggle' | 'delete' | 'test'):
   if (busy.value[record.id]) return
   busy.value[record.id] = action
   try {
-    const title = action === 'test' ? '测试连通性' : action === 'delete' ? '删除映射' : record.enabled ? '停用映射' : '启用映射'
-    const message = action === 'test'
-      ? (record.proxyId
-        ? '将通过所选 SOCKS5 代理建立一次目标 TCP 连接，不发送应用层请求。确认测试？'
-        : '将由本机直连目标端口建立一次 TCP 连接，不发送应用层请求。确认测试？')
-      : action === 'delete' ? '删除后无法恢复，该映射已有连接将受影响。其他映射和容器不重启。'
+    if (action !== 'test') {
+      const title = action === 'delete' ? '删除映射' : record.enabled ? '停用映射' : '启用映射'
+      const message = action === 'delete' ? '删除后无法恢复，该映射已有连接将受影响。其他映射和容器不重启。'
         : '此操作仅重新应用该映射，已有连接可能中断；其他映射和容器不重启。'
-    try { await ElMessageBox.confirm(message, title, { confirmButtonText: title, cancelButtonText: '取消', type: action === 'test' ? 'info' : 'warning' }) }
-    catch { return }
+      try { await ElMessageBox.confirm(message, title, { confirmButtonText: title, cancelButtonText: '取消', type: 'warning' }) }
+      catch { return }
+    }
     operationError.value = ''
     if (action === 'test') {
       const result = await probe(record)
       if (!result) return
-      testResults.value[record.id] = result.ok ? `连接成功 · ${result.latencyMs} ms` : `测试失败：${safeMessage(result.error ?? '目标连接未成功')}`
+      testResults.value[record.id] = result.ok ? `TCP 建连成功 · ${result.latencyMs} ms` : `测试失败：${safeMessage(result.error ?? '目标连接未成功')}`
       if (result.ok) ElMessage.success(testResults.value[record.id])
       else ElMessage.error(testResults.value[record.id])
     } else {
@@ -141,8 +139,8 @@ async function act(record: MappingRecord, action: 'toggle' | 'delete' | 'test'):
         <el-select v-model="filter" class="status-filter" aria-label="筛选映射状态" @change="page = 1">
           <el-option label="全部状态" value="all" /><el-option label="运行中" value="running" /><el-option label="已停止" value="stopped" /><el-option label="异常" value="error" />
         </el-select>
-        <el-tooltip content="后台每分钟检测已启用映射，关闭网页仍记录；只建立 TCP 连接，不执行数据库查询。">
-          <span class="muted history-cadence">后台每分钟探测</span>
+        <el-tooltip content="运行中的映射每小时自动测试一次 TCP 连接，不验证数据库登录。手动测试立即执行。">
+          <span class="muted history-cadence">每小时探测一次</span>
         </el-tooltip>
         <span class="muted toolbar-count">{{ filtered.length }} 条映射</span>
       </div>
@@ -153,9 +151,9 @@ async function act(record: MappingRecord, action: 'toggle' | 'delete' | 'test'):
         <el-table-column label="状态" width="76" class-name="compact-column">
           <template #default="{ row }"><el-tooltip :content="safeMessage(row.lastError || '无错误')" :disabled="!row.lastError"><el-tag :type="row.status === 'running' ? 'success' : row.status === 'error' ? 'danger' : 'info'" effect="plain">{{ statusLabels[row.status as keyof typeof statusLabels] || '未知' }}</el-tag></el-tooltip></template>
         </el-table-column>
-        <el-table-column label="连通性 · 最近 1 小时" width="520" class-name="history-column">
+        <el-table-column label="连通性 · 最近 24 小时" width="520" class-name="history-column">
           <template #default="{ row }">
-            <ConnectivityHistory :samples="histories[row.id] || []" :now="now" :enabled="row.enabled"
+            <ConnectivityHistory :samples="histories[row.id] || []" :now="now" :enabled="row.enabled" :proxied="!!row.proxyId"
               :loading="historyLoading" :probing="probing === row.id" />
           </template>
         </el-table-column>
@@ -174,8 +172,8 @@ async function act(record: MappingRecord, action: 'toggle' | 'delete' | 'test'):
       <div class="pagination"><el-pagination v-model:current-page="page" :page-size="10" :total="filtered.length" layout="total, prev, pager, next" /></div>
     </div>
     <p class="field-help connectivity-legend">
-      <span><i class="legend-success" />通畅</span><span><i class="legend-failure" />阻塞</span><span><i class="legend-unknown" />无记录</span>
-      每格 1 分钟；S5 为代理建连及认证，目标为经代理连接目标端口。悬停查看耗时。停用暂停采样，配置修改或重启后重新积累。
+      <span><i class="legend-success" />通畅</span><span><i class="legend-failure" />失败</span><span><i class="legend-mixed" />部分失败</span><span><i class="legend-unknown" />无记录</span>
+      每格汇总一小时的 TCP 建连结果。自动探测和手动测试不计入转发统计。S5 仅表示代理建连与认证。
     </p>
     <MappingDialog ref="editor" :proxies="proxies" :host-network="portStatus?.management === 'host'" @saved="emit('changed')" />
   </section>

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +18,8 @@ import (
 
 var version = "1.0.0"
 
+const maxMappings = 256
+
 // App serializes durable mutations while runtimes independently handle network traffic.
 type App struct {
 	mu             sync.Mutex
@@ -32,13 +33,8 @@ type App struct {
 	slots          chan struct{}
 	active         atomic.Int64
 	testSlots      chan struct{}
+	probeSlots     chan struct{} // Background checks must not exhaust the manual test slots.
 	testRate       rateBucket
-	histories      map[string][]ConnectivityPoint
-	probeCtx       context.Context
-	probeCancel    context.CancelFunc
-	probeWait      sync.WaitGroup
-	probeJobs      chan *Runtime
-	probePending   map[*Runtime]bool
 	closed         bool
 	shutdownErr    error
 	updates        *updateManager
@@ -68,7 +64,7 @@ func newAppWithTunnelIPC(store *Store, password, apiAddr, webDir string, maxConn
 	if err != nil {
 		return nil, err
 	}
-	if len(cfg.Proxies) > 256 || len(cfg.Mappings) > connectivityQueueSize {
+	if len(cfg.Proxies) > 256 || len(cfg.Mappings) > maxMappings {
 		return nil, errors.New("configuration exceeds proxy or mapping limit")
 	}
 	ids := map[string]bool{}
@@ -94,7 +90,7 @@ func newAppWithTunnelIPC(store *Store, password, apiAddr, webDir string, maxConn
 			return nil, err
 		}
 	}
-	app := &App{cfg: cfg, store: store, auth: newAuth(password), apiAddr: apiAddr, webDir: webDir, started: time.Now(), runtimes: map[string]*Runtime{}, slots: make(chan struct{}, maxConnections), testSlots: make(chan struct{}, 4)}
+	app := &App{cfg: cfg, store: store, auth: newAuth(password), apiAddr: apiAddr, webDir: webDir, started: time.Now(), runtimes: map[string]*Runtime{}, slots: make(chan struct{}, maxConnections), testSlots: make(chan struct{}, 4), probeSlots: make(chan struct{}, 4)}
 	app.hostNetworking = hostNetworking
 	app.redis = newRedisMonitor(os.Getenv("REDIS_ADDR"))
 	app.updates = newUpdateManager(os.Getenv("UPDATE_PUBLIC_KEY_FILE"), os.Getenv("UPDATE_STAGING_DIR"))
@@ -108,7 +104,6 @@ func newAppWithTunnelIPC(store *Store, password, apiAddr, webDir string, maxConn
 		return nil, err
 	}
 	app.devTunnels = newTunnelManager(store.directory, ipc, 3*time.Second)
-	app.startConnectivity()
 	return app, nil
 }
 
@@ -129,14 +124,15 @@ func (app *App) reconcile(previous Config, retryID string) {
 	for _, mapping := range app.cfg.Mappings {
 		desired[mapping.ID] = mapping
 	}
+	retained := make(map[string][]ConnectivityPoint)
 	for id, runtime := range app.runtimes {
 		mapping, exists := desired[id]
-		if !exists || connectivityChanged(runtime.mapping, mapping, runtime.proxy, proxyFor(app.cfg, mapping.ProxyID)) {
-			delete(app.histories, id)
-		}
 		retry := id == retryID && runtime.view().Status == "error"
 		if !exists || retry || !reflect.DeepEqual(mapping, runtime.mapping) || !reflect.DeepEqual(proxyFor(previous, runtime.mapping.ProxyID), proxyFor(app.cfg, mapping.ProxyID)) {
 			runtime.Stop()
+			if exists && !connectivityChanged(runtime.mapping, mapping, runtime.proxy, proxyFor(app.cfg, mapping.ProxyID)) {
+				retained[id] = runtime.historySnapshot(time.Now())
+			}
 			delete(app.runtimes, id)
 		}
 	}
@@ -146,7 +142,9 @@ func (app *App) reconcile(previous Config, retryID string) {
 	}
 	for _, mapping := range app.cfg.Mappings {
 		if _, exists := app.runtimes[mapping.ID]; !exists {
-			app.runtimes[mapping.ID] = newRuntime(mapping, proxyFor(app.cfg, mapping.ProxyID), app.slots, &app.active, onFailure)
+			runtime := newRuntime(mapping, proxyFor(app.cfg, mapping.ProxyID), app.slots, &app.active, onFailure, retained[mapping.ID])
+			app.runtimes[mapping.ID] = runtime
+			runtime.startConnectivity(app.probeSlots, connectivityInterval)
 		}
 	}
 }
@@ -185,9 +183,6 @@ func (app *App) shutdown() error {
 		if app.firewallRetry != nil {
 			app.firewallRetry.Stop()
 		}
-		if app.probeCancel != nil {
-			app.probeCancel()
-		}
 		for _, runtime := range app.runtimes {
 			runtime.Stop()
 		}
@@ -201,8 +196,6 @@ func (app *App) shutdown() error {
 	if app.redis != nil {
 		app.redis.close()
 	}
-	// Probe workers record results under app.mu: wait only after unlocking it.
-	app.probeWait.Wait()
 	return err
 }
 
@@ -379,7 +372,7 @@ func (app *App) status(writer http.ResponseWriter) {
 	writeJSON(writer, 200, map[string]any{"uptimeSeconds": int64(time.Since(app.started).Seconds()), "activeConnections": app.active.Load(), "runningMappings": running, "version": version})
 }
 
-// testMapping performs only a SOCKS5 connect, with global rate/concurrency and timeout limits.
+// testMapping makes one explicit upstream connection with rate, concurrency and timeout limits.
 func (app *App) testMapping(writer http.ResponseWriter, request *http.Request, id string) {
 	app.mu.Lock()
 	runtime, exists := app.runtimes[id]

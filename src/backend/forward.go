@@ -27,14 +27,15 @@ type Runtime struct {
 	stopped     bool
 	slots       chan struct{}
 	global      *atomic.Int64
+	history     []ConnectivityPoint // Protected by mu; forwarding must never wait for app.mu.
 	wait        sync.WaitGroup
 }
 
 // newRuntime binds a mapping or returns an explicit error state; disabled mappings never bind.
 // onFailure, when set, receives the failed listener generation outside the runtime's wait group.
-func newRuntime(mapping Mapping, proxy Proxy, slots chan struct{}, global *atomic.Int64, onFailure func(*Runtime)) *Runtime {
+func newRuntime(mapping Mapping, proxy Proxy, slots chan struct{}, global *atomic.Int64, onFailure func(*Runtime), history []ConnectivityPoint) *Runtime {
 	ctx, cancel := context.WithCancel(context.Background())
-	runtime := &Runtime{mapping: mapping, proxy: proxy, ctx: ctx, cancel: cancel, connections: map[net.Conn]struct{}{}, status: "stopped", slots: slots, global: global}
+	runtime := &Runtime{mapping: mapping, proxy: proxy, ctx: ctx, cancel: cancel, connections: map[net.Conn]struct{}{}, status: "stopped", slots: slots, global: global, history: history}
 	if !mapping.Enabled {
 		return runtime
 	}
@@ -124,7 +125,7 @@ func (runtime *Runtime) allowed(remote net.Addr) bool {
 	return false
 }
 
-// forward establishes one bounded SOCKS5 tunnel and performs bidirectional copying.
+// forward establishes one upstream TCP stream and performs bidirectional copying.
 // Half-close preserves responses after client EOF; a drain deadline bounds stuck peers.
 func (runtime *Runtime) forward(client net.Conn) {
 	defer runtime.wait.Done()
@@ -137,9 +138,8 @@ func (runtime *Runtime) forward(client net.Conn) {
 		runtime.global.Add(-1)
 		<-runtime.slots
 	}()
-	ctx, cancel := context.WithTimeout(runtime.ctx, 10*time.Second)
-	upstream, err := dialUpstream(ctx, runtime.proxy, runtime.mapping.TargetHost, runtime.mapping.TargetPort)
-	cancel()
+	upstream, point, err := runtime.connectUpstream(runtime.ctx)
+	runtime.recordConnectivity(point)
 	if err != nil {
 		runtime.mu.Lock()
 		if !runtime.stopped {

@@ -27,14 +27,14 @@ const uptime = computed(() => {
       <el-descriptions :column="2" border>
         <el-descriptions-item label="运行时间">{{ uptime }}</el-descriptions-item>
         <el-descriptions-item label="服务版本">{{ status?.version || '—' }}</el-descriptions-item>
-        <el-descriptions-item label="转发协议">TCP → SOCKS5</el-descriptions-item>
+        <el-descriptions-item label="转发协议">TCP 直连 / SOCKS5</el-descriptions-item>
         <el-descriptions-item label="配置生效方式">按映射应用，不重启容器</el-descriptions-item>
       </el-descriptions>
     </section>
     <section class="panel overview-section">
       <div class="section-heading"><h2>{{ failures.length ? '需要关注' : '配置与状态' }}</h2><el-button link type="primary" @click="emit('navigate', proxyCount ? 'mappings' : 'proxies')">{{ proxyCount ? '查看映射' : '配置代理' }}</el-button></div>
       <el-table v-if="failures.length" :data="failures" row-key="id"><el-table-column prop="name" label="映射" width="200" /><el-table-column label="错误信息"><template #default="{ row }">{{ safeMessage(row.lastError || '运行异常，请检查配置') }}</template></el-table-column></el-table>
-      <p v-else class="muted">{{ !status ? '正在等待服务状态。' : !mappings.length ? '创建端口映射即可开始转发；SOCKS5 代理可选，不选则直连目标。' : '当前没有异常映射。已启用映射每分钟检查连通性，历史见端口映射。' }}</p>
+      <p v-else class="muted">{{ !status ? '正在等待服务状态。' : !mappings.length ? '创建端口映射即可开始转发；SOCKS5 代理可选，不选则直连目标。' : '当前没有异常映射。运行中的映射每小时探测一次，连接历史见端口映射。' }}</p>
     </section>
   </section>
 </template>

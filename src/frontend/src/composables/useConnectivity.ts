@@ -61,7 +61,7 @@ export function useConnectivity(options: { active: () => boolean; revision: () =
     } finally { if (!disposed) probing.value = null }
   }
 
-  /** 更新时钟并每5秒读取历史；自动探测由后端独立执行。@returns 无。 */
+  /** 更新时钟并每5秒读取已有历史，不发起连接测试。@returns 无。 */
   function schedule(): void {
     timer = window.setTimeout(async () => {
       now.value = Date.now() + clockOffset

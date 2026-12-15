@@ -174,7 +174,7 @@ export const api = {
   proxies: () => request<ProxyRecord[]>('/proxies'),
   /** 查询映射。@returns 配置和运行态快照。 */
   mappings: () => request<MappingRecord[]>('/mappings'),
-  /** 查询两小时探测历史。@returns 后端时钟与各映射分钟采样。 */
+  /** 查询最近 24 小时连接历史。@returns 后端时钟与各映射小时记录。 */
   connectivity: () => request<ConnectivityHistory>('/connectivity'),
   /** 查询运行概览。@returns 服务状态。 */
   status: () => request<ServiceStatus>('/status'),

@@ -130,6 +130,7 @@ p { line-height: 1.65; }
 .connectivity-legend i { display: inline-block; width: 4px; height: 13px; border-radius: 1px; }
 .connectivity-legend .legend-success { background: var(--app-success); }
 .connectivity-legend .legend-failure { background: var(--app-danger); height: 9px; }
+.connectivity-legend .legend-mixed { background: var(--app-warning); }
 .connectivity-legend .legend-unknown { background: var(--app-border); height: 5px; }
 .row-actions { display: flex; align-items: center; gap: 12px; white-space: nowrap; }
 .row-actions .el-button + .el-button { margin-left: 0; }

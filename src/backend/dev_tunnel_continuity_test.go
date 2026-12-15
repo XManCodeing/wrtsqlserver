@@ -55,7 +55,7 @@ func continuityApp(t *testing.T, data, redis string) (*App, *fakeTunnelIPC) {
 func continuityCanary(app *App) *Runtime {
 	app.mu.Lock()
 	defer app.mu.Unlock()
-	canary := newRuntime(Mapping{ID: "reconcile-canary"}, Proxy{}, app.slots, &app.active, nil)
+	canary := newRuntime(Mapping{ID: "reconcile-canary"}, Proxy{}, app.slots, &app.active, nil, nil)
 	app.runtimes[canary.mapping.ID] = canary
 	return canary
 }

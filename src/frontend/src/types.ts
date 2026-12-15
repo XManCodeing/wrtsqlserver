@@ -53,14 +53,19 @@ export interface TestResult {
 
 export interface ConnectivitySample {
   checkedAt: number
+  manual?: boolean
+  automatic?: boolean
+  mixed?: boolean
+  attempts?: number
+  successes?: number
   ok: boolean
   latencyMs: number
   error?: string
   /** 代理 TCP 建连及 SOCKS5 协商/认证阶段，不包含目标连接。 */
-  proxy?: TestResult
+  proxy?: TestResult & { mixed?: boolean }
 }
 
-/** 后端时钟和两小时探测历史；缺测分钟不补造成功记录。 */
+/** 后端时钟与最近 24 个小时格；缺测小时保持空白。 */
 export interface ConnectivityHistory {
   serverTime: number
   intervalSeconds: number

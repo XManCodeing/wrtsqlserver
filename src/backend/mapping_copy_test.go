@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // copyTestInput returns valid writable configuration for proxyID and a local listener port.
@@ -147,7 +148,7 @@ func TestMappingCopyAPIPersistence(t *testing.T) {
 	}
 	app.mu.Lock()
 	originalRuntime := app.runtimes[original.ID]
-	app.histories[original.ID] = []ConnectivityPoint{{}}
+	originalRuntime.recordConnectivity(ConnectivityPoint{CheckedAt: time.Now().UnixMilli(), OK: true})
 	app.mu.Unlock()
 	input.Enabled, input.Name = false, "数据库 copy"
 	copied := saveCopyAPI(t, app, cookie, csrf, "POST", "/api/mappings", input)
@@ -158,7 +159,7 @@ func TestMappingCopyAPIPersistence(t *testing.T) {
 		t.Fatal("copy lost writable configuration")
 	}
 	app.mu.Lock()
-	unchanged := app.runtimes[original.ID] == originalRuntime && len(app.histories[original.ID]) == 1 && len(app.histories[copied.ID]) == 0
+	unchanged := app.runtimes[original.ID] == originalRuntime && len(originalRuntime.historySnapshot(time.Now())) == 1 && len(app.runtimes[copied.ID].historySnapshot(time.Now())) == 0
 	app.mu.Unlock()
 	if !unchanged {
 		t.Fatal("copy changed original runtime or inherited history")

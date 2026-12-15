@@ -70,7 +70,10 @@ func TestConnectivityProxyStages(t *testing.T) {
 				proxy.Password = "wrong-test-secret"
 			}
 			runtime := &Runtime{proxy: proxy, mapping: Mapping{ID: "metrics", TargetHost: "db.internal", TargetPort: 5432}}
-			point := probeConnectivity(context.Background(), runtime)
+			connection, point, _ := runtime.connectUpstream(context.Background())
+			if connection != nil {
+				connection.Close()
+			}
 			if point.OK != (!test.reject && !test.auth) || point.Proxy.OK != !test.auth {
 				t.Fatalf("incorrect stage status: %+v", point)
 			}

@@ -165,7 +165,7 @@ func (app *App) changeMapping(writer http.ResponseWriter, request *http.Request,
 		return
 	}
 	if id == "" {
-		if len(candidate.Mappings) >= 256 {
+		if len(candidate.Mappings) >= maxMappings {
 			apiError(writer, 409, "mapping limit reached")
 			return
 		}

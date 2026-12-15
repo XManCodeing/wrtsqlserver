@@ -21,12 +21,6 @@ func dialDirect(ctx context.Context, host string, port int) (net.Conn, error) {
 	return connection, nil
 }
 
-// dialUpstream connects via SOCKS when endpoint is set; otherwise dials the target directly.
-func dialUpstream(ctx context.Context, endpoint Proxy, host string, port int) (net.Conn, error) {
-	connection, _, err := dialUpstreamWithMetrics(ctx, endpoint, host, port)
-	return connection, err
-}
-
 // dialSOCKS connects through endpoint with remote DNS and optional RFC1929 credentials.
 // ctx bounds both TCP dialing and the complete handshake; returned streams have no deadline.
 func dialSOCKS(ctx context.Context, endpoint Proxy, host string, port int) (net.Conn, error) {
