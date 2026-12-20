@@ -313,6 +313,9 @@ func TestProcessRegistrationAndKill(t *testing.T) {
 	}
 	f.must("open")
 	f.q.ProjectID = "two"
+	if _, err := f.r.control(context.Background(), f.next("open")); err != errBusy {
+		t.Fatalf("second project claimed an active domain: %v", err)
+	}
 	f.q.Domain = "two.dev.example"
 	f.must("open")
 	f.must("close")

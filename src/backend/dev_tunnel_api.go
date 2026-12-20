@@ -374,12 +374,6 @@ func (m *tunnelManager) edit(w http.ResponseWriter, action string, in tunnelInpu
 			apiError(w, 400, "invalid name, domain, IP:port or duration (1–1440 minutes)")
 			return
 		}
-		for _, other := range c.Projects {
-			if other.ID != p.ID && p.Domain != "" && other.Domain == p.Domain {
-				apiError(w, 409, "domain already assigned")
-				return
-			}
-		}
 		if p.ID == "" {
 			if len(c.Projects) >= 256 {
 				apiError(w, 409, "project limit reached")
@@ -483,6 +477,13 @@ func (m *tunnelManager) operate(ctx context.Context, w http.ResponseWriter, acti
 		if !tunnelDomain(p.Domain) || p.DurationMinutes < 1 || p.DurationMinutes > 1440 || !closedProject(s, true, id) {
 			apiError(w, 409, "project domain, duration or state is not ready")
 			return
+		}
+		// Drafts may share a domain. The runner also enforces exclusivity atomically at launch.
+		for _, other := range c.Projects {
+			if other.ID != id && other.Domain == p.Domain && !closedProject(s, true, other.ID) {
+				apiError(w, 409, fmt.Sprintf("请先关闭使用该域名的项目“%s”，再开启此项目。", other.Name))
+				return
+			}
 		}
 		var ok bool
 		if q.CAPem, ok = m.openCA(c); !ok {

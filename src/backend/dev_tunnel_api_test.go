@@ -195,6 +195,60 @@ func TestDevTunnelLegacyStorageAndAuth(t *testing.T) {
 	tunnelPost(t, app, cookie, csrf, "disable", struct{}{}, 503)
 }
 
+// TestDevTunnelSharedDomain verifies that only opening a tunnel reserves its domain.
+func TestDevTunnelSharedDomain(t *testing.T) {
+	app, f, cookie, csrf := tunnelTestApp(t)
+	tunnelPost(t, app, cookie, csrf, "save-server", map[string]string{"server": "8.8.8.8:7000", "token": "test-fixture"}, 200)
+	tunnelPost(t, app, cookie, csrf, "cert-generate", struct{}{}, 200)
+	web := tunnelProject{Name: "Web", Domain: "shared.example", Target: draftTarget, DurationMinutes: 30}
+	v := tunnelPost(t, app, cookie, csrf, "save-project", web, 200)
+	webID := map[string]string{"id": v.Projects[0].ID}
+	model := tunnelProject{Name: "Model", Domain: "SHARED.example", Target: "192.168.50.77:11434", DurationMinutes: 10}
+	f.mu.Lock()
+	f.s.Targets = append(f.s.Targets, model.Target)
+	f.mu.Unlock()
+	v = tunnelPost(t, app, cookie, csrf, "save-project", model, 200)
+	if len(v.Projects) != 2 || v.Projects[0].ID == v.Projects[1].ID || v.Projects[0].State != "closed" || v.Projects[1].State != "closed" {
+		t.Fatal("shared-domain drafts should be independent and closed")
+	}
+	model.ID = v.Projects[1].ID
+	modelID := map[string]string{"id": model.ID}
+	tunnelPost(t, app, cookie, csrf, "open", webID, 200)
+	model.Name = "Qwen"
+	tunnelPost(t, app, cookie, csrf, "save-project", model, 200)
+	v = tunnelPost(t, app, cookie, csrf, "probe", modelID, 200)
+	if v.Projects[0].State != "open" || v.Projects[1].State != "closed" || v.Projects[1].Name != model.Name {
+		t.Fatal("saving or probing the second project changed the live mapping")
+	}
+	body, err := json.Marshal(modelID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := requestAPI(app, "POST", tunnelTestBase+"/open", string(body), cookie, csrf)
+	if res.Code != 409 || !strings.Contains(res.Body.String(), web.Name) || strings.Contains(res.Body.String(), web.Domain) {
+		t.Fatal("expected a conflict naming the active project without exposing the domain")
+	}
+	tunnelPost(t, app, cookie, csrf, "close", webID, 200)
+	v = tunnelPost(t, app, cookie, csrf, "open", modelID, 200)
+	if v.Projects[0].State != "closed" || v.Projects[1].State != "open" {
+		t.Fatal("domain not released after closing the first project")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var targets []string
+	for _, q := range f.calls {
+		if q.Action == "open" {
+			if q.Domain != web.Domain {
+				t.Fatal("runner did not receive the normalized shared domain")
+			}
+			targets = append(targets, q.Target)
+		}
+	}
+	if !slices.Equal(targets, []string{web.Target, model.Target}) {
+		t.Fatal("unexpected runner opens", targets)
+	}
+}
+
 func TestDevTunnelManualLANTarget(t *testing.T) {
 	app, f, cookie, csrf := tunnelTestApp(t)
 	tunnelPost(t, app, cookie, csrf, "save-server", map[string]string{"server": "8.8.8.8:7000", "token": "test-fixture"}, 200)

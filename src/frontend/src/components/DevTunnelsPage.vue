@@ -176,9 +176,8 @@ async function serviceAction(action: 'cert-generate' | 'cert-export') {
         </template>
         <template v-else-if="dialog === 'project'">
           <el-form-item label="项目名称" required><el-input v-model="draft.name" /></el-form-item>
-          <el-form-item label="域名"><el-input v-model="draft.domain" :placeholder="draft.id ? '留空保留当前域名' : '可先留空，开启前需填写独立域名'" />
-            <div v-if="currentDomain" class="field-help">当前：{{ currentDomain }} · 完整域名不会下发到浏览器</div>
-            <div v-else class="field-help">可先留空，开启前需填写独立域名</div>
+          <el-form-item label="域名"><el-input v-model="draft.domain" :placeholder="currentDomain ? '留空保留当前域名' : '可先留空，开启前需填写域名'" />
+            <div class="field-help"><span v-if="currentDomain">当前：{{ currentDomain }} · </span>多个项目可共用域名，同一域名一次只能开启一个项目。</div>
           </el-form-item>
           <div class="form-grid host-port">
             <el-form-item label="目标 IP:端口" required>
