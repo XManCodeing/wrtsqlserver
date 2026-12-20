@@ -195,6 +195,36 @@ func TestDevTunnelLegacyStorageAndAuth(t *testing.T) {
 	tunnelPost(t, app, cookie, csrf, "disable", struct{}{}, 503)
 }
 
+func TestDevTunnelManualLANTarget(t *testing.T) {
+	app, f, cookie, csrf := tunnelTestApp(t)
+	tunnelPost(t, app, cookie, csrf, "save-server", map[string]string{"server": "8.8.8.8:7000", "token": "test-fixture"}, 200)
+	tunnelPost(t, app, cookie, csrf, "cert-generate", struct{}{}, 200)
+	p := tunnelProject{Name: "Model", Domain: "model.example", Target: "192.168.50.77:11434", DurationMinutes: 10}
+	v := tunnelPost(t, app, cookie, csrf, "save-project", p, 200)
+	id := map[string]string{"id": v.Projects[0].ID}
+	if v.Projects[0].TargetAllowed || v.TargetLAN != "" {
+		t.Fatal("legacy policy silently expanded")
+	}
+	tunnelPost(t, app, cookie, csrf, "probe", id, 403)
+	f.mu.Lock()
+	f.s.TargetLAN = "192.168.50.0/24"
+	f.s.ExcludeHosts = []string{"192.168.50.1", "192.168.50.10"}
+	f.mu.Unlock()
+	v = tunnelPost(t, app, cookie, csrf, "probe", id, 200)
+	if !v.Projects[0].TargetAllowed || v.TargetLAN != "192.168.50.0/24" || slices.Contains(v.Targets, p.Target) {
+		t.Fatal("manual authorization must be independent of presets")
+	}
+	v = tunnelPost(t, app, cookie, csrf, "open", id, 200)
+	if v.Projects[0].State != "open" {
+		t.Fatal("manual endpoint did not open")
+	}
+	tunnelPost(t, app, cookie, csrf, "close", id, 200)
+	f.mu.Lock()
+	f.s.ExcludeHosts = append(f.s.ExcludeHosts, "192.168.50.77")
+	f.mu.Unlock()
+	tunnelPost(t, app, cookie, csrf, "open", id, 403)
+}
+
 func TestDevTunnelRunnerActionsAndRecovery(t *testing.T) {
 	app, f, cookie, csrf := tunnelTestApp(t)
 	none := struct{}{}

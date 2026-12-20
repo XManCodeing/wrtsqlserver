@@ -47,7 +47,7 @@ class Contract(unittest.TestCase):
         self.assertEqual(h.endpoints(lan), PEERS[1:])
         self.assertNotIn('7000', h.program(h.rules(h.endpoints(lan), {'10.31.1.3':'eth1'})))
         wild = b'{"server":"*:17001","targets":["10.31.1.3:8000"]}'
-        self.assertEqual(h.policy_spec(wild), ([('10.31.1.3', 8000)], False, 17001))
+        self.assertEqual(h.policy_spec(wild), ([('10.31.1.3', 8000)], False, 17001, None))
         wild_prog = h.program(h.rules([('10.31.1.3', 8000)], {'10.31.1.3': 'eth1', '*': 'eth0'}, any_public_port=17001))
         self.assertIn('tcp dport 17001', wild_prog)
         self.assertIn('oifname "eth0"', wild_prog)
@@ -64,6 +64,39 @@ class Contract(unittest.TestCase):
                 h.endpoints(json.dumps({'server': '10.31.1.2:7000', 'targets': [value]}).encode())
         with self.assertRaises(ValueError):
             h.endpoints(RAW.replace(b'"server":', b'"server":null,"server":'))
+
+    def test_manual_lan(self):
+        row = dict(server='*:17001', targets=[], targetLan='192.168.10.0/24',
+                   excludeHosts=['192.168.10.1', '192.168.10.10'])
+        peers, local, port, scope = h.policy_spec(json.dumps(row).encode())
+        self.assertEqual((peers, local, port), ([], False, 17001))
+        for patch_row in [dict(targetLan='0.0.0.0/0'), dict(targetLan='192.168.10.55/24'),
+                          dict(targetLan='172.31.254.0/24', excludeHosts=['172.31.254.1']),
+                          dict(targetLan='8.8.8.0/24', excludeHosts=['8.8.8.1']),
+                          dict(excludeHosts=[]), dict(excludeHosts=['192.168.11.1']),
+                          dict(targets=['192.168.10.1:3000']), dict(extra=True)]:
+            with self.subTest(patch_row=patch_row), self.assertRaises(ValueError):
+                h.policy_spec(json.dumps({**row, **patch_row}).encode())
+        links = [dict(ifname='eth0', addr_info=[dict(local='192.168.10.10', prefixlen=24)])]
+        routes = [dict(dst='default', dev='eth0', gateway='192.168.10.1'),
+                  dict(dst='192.168.10.0/24', dev='eth0', scope='link')]
+        with patch.object(Path, 'exists', return_value=True), patch.object(h, 'run', side_effect=[json.dumps(links), json.dumps(routes)]):
+            self.assertEqual(h.lan_interface(scope, []), 'eth0')
+        for route in [dict(dst='default', gateway='192.168.10.2'), dict(dst='192.168.10.128/25', dev='docker0')]:
+            with patch.object(Path, 'exists', return_value=True), patch.object(h, 'run', side_effect=[json.dumps(links), json.dumps([*routes, route])]), self.assertRaises(ValueError):
+                h.lan_interface(scope, [])
+        with self.assertRaises(ValueError):
+            h.lan_interface(scope, [h.ipaddress.ip_network('192.168.10.0/25')])
+        with patch.object(h, 'run', return_value=json.dumps(links)), self.assertRaises(ValueError):
+            h.lan_interface((scope[0], ['192.168.10.1']), [])
+        text = h.program(h.rules(peers, {'192.168.10.0/24': 'eth0', '*': 'eth0'}, port, scope))
+        outgoing = 'ip daddr 192.168.10.0/24 tcp dport 1-65535 ct direction original return'
+        self.assertIn(outgoing, text)
+        self.assertIn('ip saddr 192.168.10.0/24 tcp sport 1-65535 ct direction reply ct state established return', text)
+        for deny in ['ct status dnat drop', 'ip daddr 192.168.10.1 drop', 'ip daddr 192.168.10.255 drop',
+                     'ip daddr 192.168.10.10 drop', 'tcp dport 6379 drop', 'tcp dport 16379 drop', 'tcp dport 18080 drop']:
+            self.assertLess(text.index(deny), text.index(outgoing))
+            self.assertLess(text.index(deny), text.index('tcp dport 17001'))
 
     def test_forwarding(self):
         objects = h.rules(PEERS, {host: 'eth1' for host, _ in PEERS})
@@ -145,7 +178,7 @@ class Contract(unittest.TestCase):
             (root / 'policy.json').write_bytes(raw)
             for attr, value in [('POLICY',root), ('trusted',lambda p,*a:p), ('require_boot_guard',lambda:None),
                                 ('preflight',lambda *a:root), ('runner',lambda *a:None), ('run',lambda *a:'tmpfs'),
-                                ('routes',lambda peers, local_only=False, any_public_port=None: {'10.31.1.3':'eth1'} if local_only and peers==PEERS[1:] and any_public_port is None else {}),
+                                ('routes',lambda peers, local_only=False, any_public_port=None, scope=None: {'10.31.1.3':'eth1'} if local_only and peers==PEERS[1:] and any_public_port is None and scope is None else {}),
                                 ('current_rules',lambda:expected), ('reference',lambda r:r)]:
                 stack.enter_context(patch.object(h, attr, value))
             stack.enter_context(patch.object(h.os, 'geteuid', return_value=0))

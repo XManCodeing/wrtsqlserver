@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -34,6 +35,8 @@ type Status struct {
 	Enabled        bool                     `json:"enabled"`
 	Isolated       bool                     `json:"isolated"`
 	Targets        []string                 `json:"targets"`
+	TargetLAN      string                   `json:"targetLan,omitempty"`
+	ExcludeHosts   []string                 `json:"excludeHosts,omitempty"`
 	Projects       map[string]ProjectStatus `json:"projects"`
 	Revision       int64                    `json:"revision"`
 	Boot           string                   `json:"boot"`
@@ -142,7 +145,11 @@ func (r *runner) inspect() (policy, bool) {
 	return p, e == nil
 }
 func (r *runner) snapshot(p policy, isolated bool) Status {
-	s := Status{Enabled: r.enabled, Isolated: isolated, Targets: append([]string{}, p.Targets...), Projects: map[string]ProjectStatus{}, Revision: r.rev, Boot: r.boot}
+	s := Status{
+		Enabled: r.enabled, Isolated: isolated, Targets: append([]string{}, p.Targets...),
+		TargetLAN: p.TargetLAN, ExcludeHosts: slices.Clone(p.ExcludeHosts),
+		Projects: map[string]ProjectStatus{}, Revision: r.rev, Boot: r.boot,
+	}
 	if !r.until.IsZero() {
 		s.LeaseExpiresAt = r.until.Unix()
 	}

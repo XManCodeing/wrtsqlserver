@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { ArrowDown } from '@element-plus/icons-vue'
+import { isIPv4 } from '../validation'
 import { api, canExportCertificate } from '../api'
 import { downloadCertificate, projectDraft, stateLabel, type TunnelProject } from '../composables/devTunnelState'
 import { useDevTunnels } from '../composables/useDevTunnels'
@@ -30,7 +32,26 @@ const currentDomain = computed(() => {
   return status.value?.projects.find(item => item.id === draft.value.id)?.domain || ''
 })
 const configured = computed(() => !!status.value?.serverSet && status.value.tokenSet)
-const available = (row: TunnelProject) => !!status.value?.targets.includes(row.target)
+const available = (row: TunnelProject) => row.targetAllowed ?? !!status.value?.targets.includes(row.target)
+const targetOptions = computed(() => {
+  const current = status.value
+  if (!current) return []
+  const saved = current.projects.filter(available).map(row => row.target)
+  return [...new Set([...current.targets, ...saved])]
+})
+function suggestTargets(query: string) {
+  const text = query.trim()
+  return targetOptions.value.filter(value => value.includes(text)).map(value => ({ value }))
+}
+const targetHelp = computed(() => {
+  const current = status.value
+  if (!current?.runnerAvailable || !current.isolated) return '运行器或网络隔离未就绪，暂时只能保存项目。'
+  if (current.targetLan) return `可手填 ${current.targetLan} 内的设备和端口，主机、网关和保留端口除外。保存不会开启隧道。`
+  const target = draft.value.target.trim()
+  return target && !current.targets.includes(target)
+    ? '主机尚未允许此目标，可保存草稿，但无法测试或开启。'
+    : '保存不会开启隧道。当前主机仅允许测试或开启预设目标。'
+})
 const canProbe = (row: TunnelProject) => !!(row.id && status.value?.runnerAvailable && status.value.isolated && available(row))
 const isClosed = (row: TunnelProject) => ['closed', 'expired'].includes(row.state)
 const canOpen = (row: TunnelProject) => canProbe(row) && configured.value &&
@@ -58,8 +79,13 @@ async function save() {
     ok = await submit('save-server', () => api.saveTunnelServer(server.value.trim(), token.value))
   } else if (dialog.value === 'project') {
     const input = { ...draft.value, name: draft.value.name.trim(), domain: draft.value.domain.trim(), target: draft.value.target.trim() }
-    if (!input.name || !input.target || !Number.isInteger(input.durationMinutes) || input.durationMinutes < 1 || input.durationMinutes > 1440) {
-      validation.value = '请填写名称、目标 IP:端口和 1–1440 分钟的时长。'; return
+    if (!input.name || !Number.isInteger(input.durationMinutes) || input.durationMinutes < 1 || input.durationMinutes > 1440) {
+      validation.value = '请填写名称和 1–1440 分钟的时长。'; return
+    }
+    const [ip, port, extra] = input.target.split(':')
+    if (extra !== undefined || !isIPv4(ip) || !/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535 ||
+        /^(0\.|127\.|169\.254\.|22[4-9]\.|23\d\.)/.test(ip) || ip === '255.255.255.255') {
+      validation.value = '请填写 IPv4 地址和端口（1–65535），例如 192.168.10.57:11434。'; return
     }
     validation.value = ''
     ok = await submit('save-project', () => api.saveTunnelProject(input))
@@ -115,7 +141,7 @@ async function serviceAction(action: 'cert-generate' | 'cert-export') {
       </div></div>
       <template v-if="status">
         <p class="server-line">服务器：<span class="server-value">{{ serverDisplay }}</span> · 令牌{{ status.tokenSet ? '已设置' : '未设置' }}</p>
-        <p class="field-help">运行器{{ status.runnerAvailable ? '可用' : '不可用' }} · 网络隔离{{ !status.runnerAvailable ? '未知' : status.isolated ? '已就绪' : '未就绪' }} · {{ !status.runnerAvailable ? '目标列表未知' : status.targets.length ? `${status.targets.length} 个允许的目标` : '尚无允许的目标' }} · 证书：{{ certificate }}</p>
+        <p class="field-help">运行器{{ status.runnerAvailable ? '可用' : '不可用' }} · 网络隔离{{ !status.runnerAvailable ? '未知' : status.isolated ? '已就绪' : '未就绪' }} · {{ !status.runnerAvailable || !status.isolated ? '目标权限未知' : status.targetLan ? `可自选目标：${status.targetLan}` : `${status.targets.length} 个预设目标` }} · 证书：{{ certificate }}</p>
       </template>
       <p v-else class="muted">{{ reading ? '正在获取状态…' : '暂无有效状态' }}</p>
     </section>
@@ -123,7 +149,7 @@ async function serviceAction(action: 'cert-generate' | 'cert-export') {
       <div class="table-toolbar tunnel-fields"><el-input v-model="filter" class="search-input" clearable placeholder="搜索名称、域名或目标" aria-label="搜索开发项目" @input="page = 1" /><span class="muted toolbar-count">{{ status ? `${filtered.length} 个项目` : '项目数未知' }}</span></div>
       <el-table :data="rows" row-key="id">
         <el-table-column prop="name" label="项目名称" sortable min-width="120" show-overflow-tooltip />
-        <el-table-column label="域名 → 目标" min-width="190"><template #default="{ row }"><div class="endpoint">{{ row.domain || '域名未配置' }}</div><div class="endpoint muted">→ {{ row.target }}{{ !status?.runnerAvailable ? '（许可未知）' : available(row) ? '' : '（不在允许列表）' }}</div></template></el-table-column>
+        <el-table-column label="域名 → 目标" min-width="190"><template #default="{ row }"><div class="endpoint">{{ row.domain || '域名未配置' }}</div><div class="endpoint muted">→ {{ row.target }}{{ !status?.runnerAvailable || !status.isolated ? '（许可未知）' : available(row) ? '' : '（目标未获准，仅草稿）' }}</div></template></el-table-column>
         <el-table-column label="状态" width="100"><template #default="{ row }"><el-tag :type="row.state === 'open' ? 'success' : 'info'" effect="plain">{{ stateLabel(row.state) }}</el-tag></template></el-table-column>
         <el-table-column label="时限 / 到期时间" min-width="150"><template #default="{ row }">{{ row.durationMinutes }} 分钟<div class="field-help">{{ expires(row) }}</div></template></el-table-column>
         <el-table-column label="操作" width="300" fixed="right"><template #default="{ row }"><div class="row-actions">
@@ -154,10 +180,15 @@ async function serviceAction(action: 'cert-generate' | 'cert-export') {
             <div v-if="currentDomain" class="field-help">当前：{{ currentDomain }} · 完整域名不会下发到浏览器</div>
             <div v-else class="field-help">可先留空，开启前需填写独立域名</div>
           </el-form-item>
-          <div class="form-grid host-port"><el-form-item label="目标 IP:端口" required><el-select v-model="draft.target" filterable allow-create default-first-option placeholder="选择目标或输入 IP:端口">
-            <el-option v-for="target in status?.targets" :key="target" :label="target" :value="target" />
-          </el-select></el-form-item><el-form-item label="开启时长（分钟）" required><el-input-number v-model="draft.durationMinutes" :min="1" :max="1440" :precision="0" controls-position="right" /></el-form-item></div>
-          <p class="field-help">保存不会开启隧道。仅允许列表中的目标可以测试或开启。</p>
+          <div class="form-grid host-port">
+            <el-form-item label="目标 IP:端口" required>
+              <el-autocomplete v-model="draft.target" class="target-input" clearable :debounce="0"
+                :fetch-suggestions="suggestTargets" :suffix-icon="targetOptions.length ? ArrowDown : undefined"
+                placeholder="选择或输入，如 192.168.10.57:11434" @input="validation = ''" />
+            </el-form-item>
+            <el-form-item label="开启时长（分钟）" required><el-input-number v-model="draft.durationMinutes" :min="1" :max="1440" :precision="0" controls-position="right" /></el-form-item>
+          </div>
+          <p class="field-help compact-help">{{ targetHelp }}</p>
         </template>
       </el-form>
       <template #footer><el-button :disabled="!!busy" @click="dismiss">取消</el-button><el-button type="primary" :loading="!!busy" :disabled="blocked" @click="save">保存</el-button></template>
@@ -168,12 +199,13 @@ async function serviceAction(action: 'cert-generate' | 'cert-export') {
 <style scoped>
 .server-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; }
 .server-value { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
-.tunnel-fields :deep(.el-input__wrapper), .tunnel-fields :deep(.el-select__wrapper) {
+.target-input { width: 100%; }
+.tunnel-fields :deep(.el-input__wrapper) {
   --el-input-focus-border-color: var(--app-border);
   border: 1px solid var(--app-border);
   box-shadow: none !important;
   outline: none !important;
 }
 .tunnel-fields :deep(input:focus), .tunnel-fields :deep(.el-input-number:focus-within) { outline: none; box-shadow: none; }
-.tunnel-fields :deep(.el-input__wrapper:focus-within), .tunnel-fields :deep(.el-select__wrapper:focus-within) { background: var(--app-nav-active); }
+.tunnel-fields :deep(.el-input__wrapper:focus-within) { background: var(--app-nav-active); }
 </style>

@@ -32,6 +32,11 @@ def main():
     if any(set(o) != {'metainfo'} for o in initial):
         sys.exit('Refusing nonempty namespace.')
     h.boot_guard(); h.boot_guard()
+    _, _, _, scope = h.policy_spec(b'{"server":"","targets":[],"targetLan":"10.8.1.0/24","excludeHosts":["10.8.1.1","10.8.1.10"]}')
+    expected = h.rules([], {'10.8.1.0/24': 'fake0'}, scope=scope)
+    h.replace_owned(h.guard(), expected)
+    h.exact(expected)
+    h.replace_owned(expected, h.guard())
     peers = h.endpoints(b'{"server":"","targets":["10.8.1.1:8000"]}')
     expected = h.rules(peers, {'10.8.1.1': 'fake0'})
     h.replace_owned(h.guard(), expected)

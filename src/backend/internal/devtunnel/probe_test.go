@@ -29,6 +29,42 @@ func targetRequest(f *fixture) Request {
 	q := f.next("probe")
 	return Request{Action: q.Action, Boot: q.Boot, Revision: q.Revision, RequestID: q.RequestID, Target: q.Target}
 }
+func TestManualLANProbeOpenAndRevocation(t *testing.T) {
+	f := setup(t)
+	b := []byte(`{"server":"127.0.0.1:7000","targets":[],"targetLan":"192.168.10.0/24","excludeHosts":["192.168.10.1","192.168.10.10"]}`)
+	if err := os.WriteFile(filepath.Join(f.r.store.dir, "policy.json"), b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteVerifiedProof(f.r.store.dir, b, f.now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	f.q.Target = "192.168.10.57:11434"
+	f.r.probe = func(_ context.Context, target string) error {
+		if target != f.q.Target {
+			t.Fatal("wrong manual target")
+		}
+		return nil
+	}
+	if s, err := f.r.control(context.Background(), targetRequest(f)); err != nil || !s.PermitsTarget(f.q.Target) {
+		t.Fatal("manual probe", err, s)
+	}
+	m := newMock()
+	close(m.reg)
+	f.r.launch = func(q Request) (child, error) {
+		if q.Target != f.q.Target {
+			t.Fatal("wrong launch target")
+		}
+		return m, nil
+	}
+	if f.must("open").Projects[f.q.ProjectID].State != "open" {
+		t.Fatal("manual open failed")
+	}
+	setTestPolicy(t, f, f.q.Server, "192.168.10.57:8000")
+	if s := f.must("status"); len(s.Projects) != 0 || s.PermitsTarget(f.q.Target) {
+		t.Fatal("narrower proof did not revoke manual target", s)
+	}
+}
+
 func TestLANOnlyProbeConnectClose(t *testing.T) {
 	f := setup(t)
 	ln, e := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})

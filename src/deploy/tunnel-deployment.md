@@ -57,6 +57,18 @@ install -d -o root -g root -m 0755 /run/db-relay-dev-tunnel-policy
 
 仅列批准的 frps 端口/地址与业务 HTTP 测试服务，不能是回环、主机别名、Docker 网段、网关、Redis/管理端口、代理或可继续任意转发的服务；主机 Redis 的地址、Docker 容器和 DNAT 别名不能靠改应用配置放行。三层/四层策略不能证明外部主机上究竟运行哪种应用；端点所有者须确认其用途。frps 端须启用 token 与 TLS，服务器证书 SAN 应满足 runner 验证名 `relay.internal`，CA/令牌仅通过产品渠道设置，不写主机 policy、Compose、环境变量或命令行。不要手工创建 `verified.json`。
 
+### 可选：在面板自选直连局域网目标
+
+原有 `server` 和 `targets` 两字段策略继续按精确端点授权。要允许管理员手填其他设备和端口，保留原 `server`、`targets`，同时添加 `targetLan` 和 `excludeHosts`。示例仅适用于直连 `192.168.10.0/24`、本机 `.10`、网关 `.1` 的网络：
+
+```json
+{"server":"*:17001","targets":["192.168.10.40:3000"],"targetLan":"192.168.10.0/24","excludeHosts":["192.168.10.10","192.168.10.1"]}
+```
+
+- `targetLan` 必须与单一物理网卡的直连 RFC1918 网段一致（`/16`–`/30`），不能与 Docker 网段重叠。`excludeHosts` 填写该网段所有本机地址、网关及其他不应转发的设备（1–64 个）。网络地址、广播地址和 TCP `6379`、`16379`、`18080` 自动排除。此模式授权运行器访问其余设备的所有 TCP 端口，不限于已保存项目；只在信任面板管理员和该局域网时启用。
+- 此时 `targets` 可为空数组；非空时仍作为精确许可和下拉建议，不能覆盖排除项。保存项目不会发布服务。填写 `IPv4:端口`（不含协议和路径）后可「测 TCP」；开启 HTTP 转发另需 frps、证书、令牌及域名。frps 的令牌不等于公网 HTTP 访问鉴权。
+- **旧部署迁移**：单独更新网页后台不够。先按第 4 节停止维护和运行器，用旧策略撤销旧规则，再更新 relay、独立 runner 镜像及主机 `tunnel-host.py`，按第 3 节安装新规则、启动并核验。若已有 `tunnel-proof-start.py` 常驻部署，须同步更新 `data/updater/tunnel-policy.json` 和 `tunnel-standing.json` 中经核准的 `policySha256`、`runnerImage`，不要只改 `/run` 下的临时副本。
+
 ## 3. 先创建停止的容器，先装规则，再启动，再签发短期证明
 
 ```bash

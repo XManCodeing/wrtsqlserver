@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -22,8 +23,10 @@ const maxFile = 64 << 10
 var errPolicy = errors.New("isolation proof unavailable")
 
 type policy struct {
-	Server  string   `json:"server"`
-	Targets []string `json:"targets"`
+	Server       string   `json:"server"`
+	Targets      []string `json:"targets"`
+	TargetLAN    string   `json:"targetLan,omitempty"`
+	ExcludeHosts []string `json:"excludeHosts,omitempty"`
 }
 type proof struct {
 	SHA256    string `json:"sha256"`
@@ -36,8 +39,7 @@ type policyStore struct {
 }
 
 func parseJSON(raw []byte, dst any) error {
-	// All inputs are flat objects (only targets is an array). Reject duplicate
-	// fields and case-folded aliases rather than accepting ambiguous policy.
+	// Reject duplicate fields and case-folded aliases rather than accepting ambiguous policy.
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	tok, e := dec.Token()
 	if e != nil || tok != json.Delim('{') {
@@ -129,14 +131,16 @@ func (s policyStore) load(now time.Time) (policy, int64, error) {
 	var v proof
 	b, e := boundedFile(filepath.Join(s.dir, "policy.json"))
 	var wire struct {
-		Server  *string  `json:"server"`
-		Targets []string `json:"targets"`
+		Server       *string  `json:"server"`
+		Targets      []string `json:"targets"`
+		TargetLAN    string   `json:"targetLan,omitempty"`
+		ExcludeHosts []string `json:"excludeHosts,omitempty"`
 	}
-	if e != nil || parseJSON(b, &wire) != nil || wire.Server == nil {
+	if e != nil || parseJSON(b, &wire) != nil || wire.Server == nil || wire.Targets == nil {
 		return policy{}, 0, errPolicy
 	}
-	p = policy{Server: *wire.Server, Targets: wire.Targets}
-	if (p.Server != "" && !validServerSpec(p.Server, s.allowLoopback)) || len(p.Targets) == 0 || len(p.Targets) > 256 {
+	p = policy{Server: *wire.Server, Targets: wire.Targets, TargetLAN: wire.TargetLAN, ExcludeHosts: wire.ExcludeHosts}
+	if (p.Server != "" && !validServerSpec(p.Server, s.allowLoopback)) || len(p.Targets) > 256 || !p.validTargetScope() {
 		return policy{}, 0, errPolicy
 	}
 	seen := map[string]bool{}
@@ -173,13 +177,57 @@ func (p policy) permits(server, target string) bool {
 	}
 	return server == p.Server
 }
-func (p policy) permitsTarget(target string) bool {
-	for _, t := range p.Targets {
-		if t == target {
-			return true
+
+// A scope is optional. Without one, only the original exact endpoints are authorized.
+func (p policy) validTargetScope() bool {
+	if p.TargetLAN == "" {
+		return len(p.Targets) != 0 && len(p.ExcludeHosts) == 0
+	}
+	lan, err := netip.ParsePrefix(p.TargetLAN)
+	if err != nil || !lan.Addr().Is4() || !lan.Addr().IsPrivate() || lan.Bits() < 16 || lan.Bits() > 30 ||
+		lan.Masked().String() != p.TargetLAN || lan.Overlaps(netip.MustParsePrefix("172.31.254.0/30")) ||
+		len(p.ExcludeHosts) < 1 || len(p.ExcludeHosts) > 64 {
+		return false
+	}
+	for i, host := range p.ExcludeHosts {
+		ip, err := netip.ParseAddr(host)
+		if err != nil || !lanHost(lan, ip) || slices.Contains(p.ExcludeHosts[:i], host) {
+			return false
 		}
 	}
-	return false
+	return true
+}
+
+func lanHost(lan netip.Prefix, ip netip.Addr) bool {
+	return lan.Contains(ip) && ip != lan.Addr() && lan.Contains(ip.Next())
+}
+
+func (p policy) permitsTarget(target string) bool {
+	if p.TargetLAN == "" {
+		return slices.Contains(p.Targets, target)
+	}
+	ap, err := netip.ParseAddrPort(target)
+	if err != nil || !validEndpoint(target, false) || slices.Contains(p.ExcludeHosts, ap.Addr().String()) {
+		return false
+	}
+	switch ap.Port() {
+	case 6379, 16379, 18080:
+		return false
+	}
+	lan, err := netip.ParsePrefix(p.TargetLAN)
+	if err != nil {
+		return false
+	}
+	if lan.Contains(ap.Addr()) {
+		return lanHost(lan, ap.Addr())
+	}
+	return slices.Contains(p.Targets, target)
+}
+
+// PermitsTarget applies the same rules on the relay side using only the verified runner snapshot.
+func (s Status) PermitsTarget(target string) bool {
+	p := policy{Targets: s.Targets, TargetLAN: s.TargetLAN, ExcludeHosts: s.ExcludeHosts}
+	return s.Isolated && p.validTargetScope() && p.permitsTarget(target)
 }
 
 // WriteVerifiedProof is host-side only. Pass the exact policy bytes checked by

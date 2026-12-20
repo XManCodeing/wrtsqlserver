@@ -11,6 +11,7 @@ export interface TunnelProject extends TunnelDraft {
   id: string
   state: string
   expiresAt: number
+  targetAllowed?: boolean
 }
 export interface TunnelStatus {
   server: string
@@ -20,6 +21,7 @@ export interface TunnelStatus {
   runnerAvailable: boolean
   isolated: boolean
   targets: string[]
+  targetLan?: string
   projects: TunnelProject[]
   certExpiresAt: string
 }

@@ -20,6 +20,7 @@ import (
 type tunnelViewProject struct {
 	tunnelProject
 	devtunnel.ProjectStatus
+	TargetAllowed bool `json:"targetAllowed"`
 }
 type tunnelView struct {
 	Server          string              `json:"server"`
@@ -29,6 +30,7 @@ type tunnelView struct {
 	RunnerAvailable bool                `json:"runnerAvailable"`
 	Isolated        bool                `json:"isolated"`
 	Targets         []string            `json:"targets"`
+	TargetLAN       string              `json:"targetLan,omitempty"`
 	Projects        []tunnelViewProject `json:"projects"`
 	CertExpiresAt   string              `json:"certExpiresAt"`
 }
@@ -130,11 +132,17 @@ func (m *tunnelManager) writeView(w http.ResponseWriter, c tunnelConfig, s devtu
 		v.Enabled = s.Enabled
 		v.Isolated = s.Isolated
 		v.Targets = append(v.Targets, s.Targets...)
+		if s.Isolated {
+			v.TargetLAN = s.TargetLAN
+		}
 	}
 	for _, p := range c.Projects {
 		shown := p
 		shown.Domain = redactTunnelDomain(p.Domain)
-		v.Projects = append(v.Projects, tunnelViewProject{shown, projectState(s, available, p.ID)})
+		v.Projects = append(v.Projects, tunnelViewProject{
+			tunnelProject: shown, ProjectStatus: projectState(s, available, p.ID),
+			TargetAllowed: available && s.PermitsTarget(p.Target),
+		})
 	}
 	dir, err := m.certDir(false)
 	if err == nil {
@@ -464,7 +472,7 @@ func (m *tunnelManager) operate(ctx context.Context, w http.ResponseWriter, acti
 			break
 		}
 		p := c.Projects[i]
-		if !s.Isolated || !tunnelEndpoint(p.Target) || !slices.Contains(s.Targets, p.Target) {
+		if !tunnelEndpoint(p.Target) || !s.PermitsTarget(p.Target) {
 			apiError(w, 403, "target not approved or isolation unverified")
 			return
 		}
@@ -503,7 +511,7 @@ func (m *tunnelManager) operate(ctx context.Context, w http.ResponseWriter, acti
 			return
 		}
 	}
-	if action == "probe" && (!s.Isolated || !slices.Contains(s.Targets, q.Target)) {
+	if (action == "probe" || action == "open") && !s.PermitsTarget(q.Target) {
 		apiError(w, 403, "runner did not confirm target approval")
 		return
 	}

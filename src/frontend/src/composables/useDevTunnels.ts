@@ -7,8 +7,10 @@ function isTunnelStatus(value: unknown): value is TunnelStatus {
   const v = value as Partial<TunnelStatus>
   return typeof v.server === 'string' && typeof v.serverSet === 'boolean' && typeof v.certExpiresAt === 'string' &&
     [v.enabled, v.isolated, v.runnerAvailable, v.tokenSet].every(flag => typeof flag === 'boolean') &&
+    (v.targetLan === undefined || typeof v.targetLan === 'string') &&
     Array.isArray(v.targets) && v.targets.every(t => typeof t === 'string') &&
     Array.isArray(v.projects) && v.projects.every(p => p && typeof p.id === 'string' && !!p.id &&
+      (p.targetAllowed === undefined || typeof p.targetAllowed === 'boolean') &&
       [p.name, p.domain, p.target, p.state].every(t => typeof t === 'string') && Number.isInteger(p.durationMinutes) &&
       Number.isFinite(p.expiresAt))
 }

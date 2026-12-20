@@ -25,7 +25,7 @@ export function isHost(value: string): boolean {
  * @param value 点分十进制地址。
  * @returns 是否有效。
  */
-function isIPv4(value: string): boolean {
+export function isIPv4(value: string): boolean {
   const parts = value.split('.')
   return parts.length === 4 && parts.every(part => /^(0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255)
 }

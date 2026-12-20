@@ -28,6 +28,8 @@ TTL = 30
 DOCKER = ['/usr/bin/docker', '--host', 'unix:///var/run/docker.sock']
 NFT = '/usr/sbin/nft'
 IP = '/usr/sbin/ip'
+PRIVATE = tuple(map(ipaddress.ip_network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
+RESERVED_PORTS = (6379, 16379, 18080)
 RESERVED = tuple(map(ipaddress.ip_network, ['0.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16', '192.0.0.0/24', '192.0.2.0/24', '192.88.99.0/24', '198.18.0.0/15', '198.51.100.0/24', '203.0.113.0/24', '224.0.0.0/4', '240.0.0.0/4']))
 
 
@@ -64,25 +66,45 @@ def unique(pairs):
 def parse_port(text, label):
     need(type(text) == str and re.fullmatch(r'[1-9][0-9]{0,4}', text), label + ' port required')
     port = int(text)
-    need(port <= 65535 and port not in (6379, 16379, 18080), 'reserved address/service')
+    need(port <= 65535 and port not in RESERVED_PORTS, 'reserved address/service')
     return port
 
 
 def endpoints(raw):
     """Exact IPv4 peers for nft/routes. Wildcard server (*:port) is returned via policy_spec."""
-    peers, _, _ = policy_spec(raw)
+    peers, _, _, _ = policy_spec(raw)
     return peers
+
+
+def target_scope(row):
+    # The root-owned policy, never the project form, defines the maximum reachable network.
+    if set(row) == {'server', 'targets'}:
+        return None
+    need(set(row) == {'server', 'targets', 'targetLan', 'excludeHosts'} and
+         type(row['targetLan']) is str and type(row['excludeHosts']) is list and
+         1 <= len(row['excludeHosts']) <= 64, 'invalid policy LAN scope')
+    lan = ipaddress.IPv4Network(row['targetLan'])
+    need(str(lan) == row['targetLan'] and 16 <= lan.prefixlen <= 30 and
+         any(lan.subnet_of(net) for net in PRIVATE) and not lan.overlaps(ipaddress.ip_network(CIDR)),
+         'invalid policy LAN prefix')
+    excluded = {str(lan.network_address), str(lan.broadcast_address)}
+    for host in row['excludeHosts']:
+        need(type(host) is str and ipaddress.IPv4Address(host) in lan and host not in excluded,
+             'invalid policy LAN exclusion')
+        excluded.add(host)
+    return lan, sorted(excluded)
 
 
 def policy_spec(raw):
     need(len(raw) <= 65536, 'oversized policy')
     row = json.loads(raw, object_pairs_hook=unique)
-    need(type(row) == dict and set(row) == {'server', 'targets'} and type(row['targets']) == list
-         and 1 <= len(row['targets']) <= 64, 'invalid policy schema')
+    need(type(row) == dict and type(row.get('targets')) == list and len(row['targets']) <= 64,
+         'invalid policy schema')
+    scope = target_scope(row)
+    need(row['targets'] or scope, 'invalid policy: no targets')
     need(type(row['server']) is str, 'explicit server string required')
     lan_only = row['server'] == ''
     any_public_port = None
-    private = tuple(map(ipaddress.ip_network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
     result = []
     if not lan_only:
         if re.fullmatch(r'\*:[1-9][0-9]{0,4}', row['server']):
@@ -100,10 +122,12 @@ def policy_spec(raw):
         ip, port = ipaddress.IPv4Address(host), parse_port(port_text, 'target')
         need(not any(ip in net for net in RESERVED) and ip not in ipaddress.ip_network(CIDR),
              'reserved address/service')
-        need(not lan_only or any(ip in net for net in private), 'local-only target must be RFC1918')
+        need(not lan_only or any(ip in net for net in PRIVATE), 'local-only target must be RFC1918')
         need((host, port) not in result, 'duplicate endpoint')
         result.append((host, port))
-    return result, lan_only, any_public_port
+    if scope:
+        need(all(host not in scope[1] for host, _ in result), 'invalid policy: excluded LAN peer')
+    return result, lan_only, any_public_port, scope
 
 
 def field(kind, **kw):
@@ -114,7 +138,7 @@ def eq(left, right, op='=='):
     return field('match', op=op, left=left, right=right)
 
 
-def rules(peers, interfaces, any_public_port=None):
+def rules(peers, interfaces, any_public_port=None, scope=None):
     # Independent inet base chains: an ACCEPT in any earlier host chain cannot bypass our DROP;
     # RETURN from our own base chain still subjects approved traffic to normal host policy.
     common = dict(family='inet', table=TABLE)
@@ -132,6 +156,22 @@ def rules(peers, interfaces, any_public_port=None):
     # DNAT is already resolved by the FORWARD hook. Reject translated tuples BEFORE allows.
     for interface in (ingress, egress):
         add('forward', [interface, eq(field('ct', key='status'), 'dnat', 'in')], 'drop')
+    if scope:
+        lan, excluded = scope
+        dev = interfaces[str(lan)]
+        # Denials take priority even over presets and the separate frps wildcard.
+        for host in excluded:
+            add('forward', [ingress, eq(ip('daddr'), host)], 'drop')
+            add('forward', [egress, eq(ip('saddr'), host)], 'drop')
+        for port in RESERVED_PORTS:
+            add('forward', [ingress, eq(tcp('dport'), port)], 'drop')
+            add('forward', [egress, eq(tcp('sport'), port)], 'drop')
+        add('forward', [ingress, eq(field('meta', key='oifname'), dev),
+                        eq(ip('saddr'), RUNNER), eq(ip('daddr'), str(lan)), eq(tcp('dport'), '1-65535'),
+                        eq(field('ct', key='direction'), 'original')], 'return')
+        add('forward', [egress, eq(field('meta', key='iifname'), dev),
+                        eq(ip('daddr'), RUNNER), eq(ip('saddr'), str(lan)), eq(tcp('sport'), '1-65535'),
+                        eq(field('ct', key='direction'), 'reply'), eq(field('ct', key='state'), 'established', 'in')], 'return')
     for host, port in peers:
         add('forward', [ingress, eq(field('meta', key='oifname'), interfaces[host]),
                         eq(ip('saddr'), RUNNER), eq(ip('daddr'), host), eq(tcp('dport'), port),
@@ -326,7 +366,43 @@ def preflight(project, version, relay_image):
     return run_dir
 
 
-def routes(peers, local_only=False, any_public_port=None):
+def lan_interface(scope, docker_nets):
+    lan, excluded = scope
+    need(not any(net.version == 4 and lan.overlaps(net) for net in docker_nets),
+         'invalid policy: LAN overlaps Docker network')
+    # Require the actual connected prefix, not an arbitrary routed private range.
+    links = json.loads(run([IP, '-j', '-4', 'addr', 'show', 'up']))
+    devices = set()
+    for link in links:
+        for addr in link.get('addr_info', []):
+            ip = ipaddress.IPv4Address(addr['local'])
+            if ip in lan:
+                need(str(ip) in excluded, 'invalid policy: exclude all local LAN addresses')
+                if addr['prefixlen'] == lan.prefixlen:
+                    devices.add(link['ifname'])
+    need(len(devices) == 1, 'invalid policy: LAN must match one connected interface')
+    dev = devices.pop()
+    need(re.fullmatch(r'[A-Za-z0-9_.-]{1,15}', dev) and Path('/sys/class/net', dev, 'device').exists(),
+         'invalid policy: physical LAN interface required')
+    connected = False
+    for route in json.loads(run([IP, '-j', '-4', 'route', 'show', 'table', 'all'])):
+        for hop in [route, *route.get('nexthops', [])]:
+            if 'gateway' in hop and ipaddress.IPv4Address(hop['gateway']) in lan:
+                need(hop['gateway'] in excluded, 'invalid policy: exclude LAN gateways')
+        dst = route.get('dst', 'default')
+        if dst == 'default' or route.get('type') in ('local', 'broadcast'):
+            continue
+        net = ipaddress.IPv4Network(dst)
+        if net.subnet_of(lan):
+            need(route.get('type', 'unicast') == 'unicast' and route.get('dev') == dev and
+                 not any(k in route for k in ('gateway', 'via', 'encap', 'nhid', 'nexthops')),
+                 'invalid policy: LAN must be directly connected')
+            connected |= net == lan and route.get('scope') == 'link'
+    need(connected, 'invalid policy: LAN link route missing')
+    return dev
+
+
+def routes(peers, local_only=False, any_public_port=None, scope=None):
     # No policy-selected Docker destinations, host addresses, virtual interfaces or host Redis ports.
     nets = []
     for nid in run(DOCKER + ['network', 'ls', '-q', '--no-trunc']).split():
@@ -334,6 +410,8 @@ def routes(peers, local_only=False, any_public_port=None):
         for cidr in inspect(nid, '{{range .IPAM.Config}}{{println .Subnet}}{{end}}', 'network').split():
             nets.append(ipaddress.ip_network(cidr))
     interfaces = {}
+    if scope:
+        interfaces[str(scope[0])] = lan_interface(scope, nets)
     for host, _ in peers:
         addr = ipaddress.ip_address(host)
         need(not any(addr in n for n in nets), 'Docker destination denied')
@@ -576,10 +654,10 @@ def verify_action(a, action, previous=None):
     if a.policy_sha256 is not None:
         need(re.fullmatch('[0-9a-f]{64}', a.policy_sha256) and hashlib.sha256(raw).hexdigest() == a.policy_sha256,
              'approved policy bytes changed')
-    peers, lan_only, any_public_port = policy_spec(raw)
+    peers, lan_only, any_public_port, scope = policy_spec(raw)
     runner(a.project, a.runner_image, action in ('renew', 'check', 'maintain'))
-    expected = rules(peers, routes(peers, local_only=lan_only, any_public_port=any_public_port),
-                     any_public_port=any_public_port)
+    interfaces = routes(peers, local_only=lan_only, any_public_port=any_public_port, scope=scope)
+    expected = rules(peers, interfaces, any_public_port=any_public_port, scope=scope)
     if action == 'install':
         replace_owned(guard(), expected)
     elif action == 'remove':

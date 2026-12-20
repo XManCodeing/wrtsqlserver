@@ -108,12 +108,13 @@ const localModel = { ...model, status: ref({ ...snapshot }), blocked: ref(false)
   submit: async (_, cb) => { try { await cb(); return true } catch { return false } } }
 const handlers = load('../src/components/DevTunnelsPage.vue', {
   vue: { ref, computed, watch() {}, onUnmounted: fn => cleanup.push(fn) }, '../api': { api: mock, canExportCertificate },
+  '../validation': load('../src/validation.ts'),
   '../composables/devTunnelState': state, '../composables/useDevTunnels': { useDevTunnels: () => localModel },
   'element-plus': {
     ElMessage: { success() {}, error() {} },
     ElMessageBox: { confirm: async (...args) => alerts.push(args) },
   },
-}, src => src.match(/<script setup lang="ts">([\s\S]+?)<\/script>/)[1] + '\nexport { settings, edit, draft, dialog, server, token, dismiss, save, projectAction, canOpen, canProbe, canClose, isClosed, serverDisplay, currentDomain }')
+}, src => src.match(/<script setup lang="ts">([\s\S]+?)<\/script>/)[1] + '\nexport { settings, edit, draft, dialog, server, token, dismiss, save, projectAction, canOpen, canProbe, canClose, isClosed, serverDisplay, currentDomain, suggestTargets, targetHelp, validation }')
 assert.equal(handlers.serverDisplay.value, '192.***.***.1:7000')
 assert.equal(handlers.revealServer, undefined)
 handlers.edit(row); assert.equal(handlers.draft.value.domain, ''); assert.equal(handlers.currentDomain.value, 'do*s.example')
@@ -138,5 +139,28 @@ for (const [stateName, canOpen, canClose, editable] of [['closed', true, false, 
   const project = { ...row, state: stateName }; assert.equal(handlers.canOpen(project), canOpen); assert.equal(handlers.canClose(project), canClose); assert.equal(handlers.isClosed(project), editable)
 }
 assert.equal(handlers.canOpen(closed), false, 'cannot open a copied project without its own domain')
+handlers.edit()
+handlers.draft.value.name = 'Model'
+const count = posts.length
+for (const bad of ['localhost:11434', 'http://192.168.10.57:80', '192.168.10.256:80', '127.0.0.1:80', '192.168.10.57',
+  '192.168.10.57:0', '192.168.10.57:65536', '192.168.10.57:080', '192.168.10.57:80:']) {
+  handlers.draft.value.target = bad
+  await handlers.save()
+  assert.match(handlers.validation.value, /IPv4/); assert.equal(posts.length, count)
+}
+const manual = { ...row, target: '192.168.10.57:11434', state: 'closed', targetAllowed: true }
+handlers.draft.value.target = ` ${manual.target} `
+assert.match(handlers.targetHelp.value, /草稿/)
+await handlers.save()
+assert.equal(posts.at(-1).target, manual.target); assert.equal(posts.length, count + 1)
+assert.equal(handlers.canProbe({ ...manual, targetAllowed: undefined }), false, 'old snapshot: only presets')
+localModel.status.value = { ...localModel.status.value, targetLan: '192.168.10.0/24', projects: [manual, row] }
+assert.match(handlers.targetHelp.value, /192\.168\.10\.0\/24/)
+assert.deepEqual(handlers.suggestTargets(''), [{ value: row.target }, { value: manual.target }])
+assert.deepEqual(handlers.suggestTargets('11434'), [{ value: manual.target }])
+assert.equal(handlers.canProbe(manual), true); assert.equal(handlers.canOpen(manual), true)
+assert.equal(handlers.canProbe({ ...row, targetAllowed: false }), false, 'server decision overrides presets')
+await handlers.projectAction(manual, 'probe'); await handlers.projectAction(manual, 'open')
+assert.deepEqual(posts.slice(-2), ['probe', 'open'])
 cleanup.forEach(fn => fn())
 console.log('Dev tunnels: backend-redacted server/domain display, isolated TCP probe, confirmed POST snapshots, transition guards, secure export, copy and recovery passed')

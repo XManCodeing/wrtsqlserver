@@ -10,10 +10,11 @@ import vue from '@vitejs/plugin-vue'
 const root = fileURLToPath(new URL('../', import.meta.url))
 const tmp = await mkdtemp(join(tmpdir(), 'dev-tunnels-ui-'))
 const outDir = join(tmp, 'dist')
-const target = '192.0.2.40:3000'
+const target = '192.168.10.40:3000'
+const manualTarget = '192.168.10.57:11434'
 const base = { target, durationMinutes: 30, expiresAt: 0 }
 const projects = ['open', 'closing', 'unknown'].map((state, i) => ({ ...base, id: `fixture-${i}`, name: `Fixture ${state}`, domain: `${state}.example.invalid`, state }))
-const snapshot = () => ({ server: '', serverSet: false, tokenSet: false, enabled: false, runnerAvailable: true, isolated: true, targets: [target], projects, certExpiresAt: '' })
+const snapshot = () => ({ server: '', serverSet: false, tokenSet: false, enabled: false, runnerAvailable: true, isolated: true, targetLan: '192.168.10.0/24', targets: [target], projects, certExpiresAt: '' })
 const fakeSession = 'synthetic-session-only'
 let server, closing, timeout
 async function stop() {
@@ -54,8 +55,8 @@ try {
     try {
       let body = ''; for await (const chunk of req) { body += chunk; if (body.length > 4096) return reply(413, {}) }
       const input = JSON.parse(body)
-      if (req.url === '/api/dev-tunnels/save-project' && !input.id && input.target === target && typeof input.name === 'string') {
-        projects.push({ ...base, id: `fixture-${projects.length}`, name: input.name, domain: input.domain, durationMinutes: input.durationMinutes, state: 'closed' })
+      if (req.url === '/api/dev-tunnels/save-project' && !input.id && [target, manualTarget].includes(input.target) && typeof input.name === 'string') {
+        projects.push({ ...base, target: input.target, targetAllowed: true, id: `fixture-${projects.length}`, name: input.name, domain: input.domain, durationMinutes: input.durationMinutes, state: 'closed' })
       } else if (req.url === '/api/dev-tunnels/close') {
         const project = projects.find(p => p.id === input.id); if (!project) return reply(404, {})
         await new Promise(resolve => setTimeout(resolve, 650)); project.state = 'closed'
