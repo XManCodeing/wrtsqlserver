@@ -254,6 +254,59 @@ class Contract(unittest.TestCase):
             for unsafe in ['/srv/../srv', 'relative/path', '/srv/.env.test/relay']:
                 with self.assertRaises(ValueError): h.clean_project(Path(unsafe))
 
+    def test_retained_update_snapshot(self):
+        status = dict(state='succeeded', currentVersion='1.2.12', canRollback=True, enabled=True)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(h, 'trusted', side_effect=lambda p, *args: p):
+            tx = Path(tmp) / 'transaction'
+            def check(**changes):
+                h.check_updater(tx, '1.2.12', {**status, **changes})
+            check(state='idle', canRollback=False)
+            tx.mkdir()
+            with self.assertRaises(ValueError): check()
+            (tx / 'applied').write_bytes(b'yes')
+            with self.assertRaises(FileNotFoundError): check()
+            (tx / 'backup-ready').write_bytes(b'yes')
+            for state in ('idle', 'available', 'downloaded', 'succeeded'):
+                check(state=state)
+            for bad in (dict(state='applying'), dict(state='manual_recovery'), dict(state='rolling_back'),
+                        dict(enabled=False), dict(canRollback=False), dict(currentVersion='1.2.11')):
+                with self.subTest(bad=bad), self.assertRaises(ValueError): check(**bad)
+            (tx / 'rolled-back').write_bytes(b'yes')
+            with self.assertRaises(ValueError): check()
+            (tx / 'applied').unlink()
+            check(state='rolled_back', canRollback=False)
+            (tx / 'rolled-back').write_bytes(b'no')
+            with self.assertRaises(ValueError): check(state='rolled_back', canRollback=False)
+
+    def test_standing_proof_start_order(self):
+        spec = importlib.util.spec_from_file_location('proof_start', HERE / 'tunnel-proof-start.py')
+        start = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(start)
+        image = 'sha256:' + 'a' * 64
+        with tempfile.TemporaryDirectory() as tmp, patch.object(start.os, 'geteuid', return_value=0), \
+                patch.object(start.os, 'chown'), patch.object(start.os, 'execv') as maintain:
+            start.PROJECT = start.POLICY_DIR = Path(tmp)
+            start.POLICY_SRC = Path(tmp) / 'durable.json'
+            start.POLICY_SRC.write_bytes(RAW)
+            start.SEAL = Path(tmp) / 'seal.json'
+            start.SEAL.write_text(json.dumps(dict(policySha256=hashlib.sha256(RAW).hexdigest(), runnerImage=image)))
+            for state, failed, expected in [
+                ('exited', '', ['install', 'start', 'renew']), ('running', '', ['renew']),
+                ('created', 'install', ['install']), ('running', 'renew', ['renew'])
+            ]:
+                maintain.reset_mock()
+                with patch.object(start, 'run', side_effect=['running', '1.2.12', image, image, state]), \
+                        patch.object(start.subprocess, 'run') as run:
+                    run.return_value.returncode = int(bool(failed))
+                    start.main()
+                    self.assertEqual([cmd.args[0][-2] if 'compose' in cmd.args[0] else cmd.args[0][4]
+                                      for cmd in run.call_args_list], expected)
+                    self.assertEqual(maintain.called, not failed)
+            with patch.object(start, 'run', side_effect=['running', '1.2.12', image, 'other']), \
+                    patch.object(start.subprocess, 'run') as run:
+                self.assertEqual(start.main(), 1)
+                run.assert_not_called()
+
     def test_preflight_readonly(self):
         text = (HERE / 'tunnel-host.py').read_text()
         for word in ('.Config.Env', 'compose config', 'flush ruleset', 'iptables-restore', 'docker exec'):

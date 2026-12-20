@@ -64,18 +64,11 @@ def main() -> int:
     relay_version = run(DOCKER + [
         'inspect', '--format', '{{index .Config.Labels "org.opencontainers.image.version"}}', relay])
     relay_image = run(DOCKER + ['inspect', '--format', '{{.Image}}', relay])
-    runner_image = run(DOCKER + ['inspect', '--format', '{{.Image}}', runner], check=False) or seal.get('runnerImage', '')
-    if not runner_image:
-        print('runner image unknown', file=sys.stderr)
+    runner_image = seal.get('runnerImage', '')
+    if not re.fullmatch(r'sha256:[0-9a-f]{64}', runner_image) or run(
+            DOCKER + ['inspect', '--format', '{{.Image}}', runner]) != runner_image:
+        print('runner image differs from approval', file=sys.stderr)
         return 1
-
-    compose = project / 'compose.tunnels.yaml'
-    side = None
-    if compose.is_file():
-        side = DOCKER + ['compose', '--env-file', '/dev/null', '--project-directory', str(project),
-                         '-p', 'db-relay-tunnels', '-f', str(compose)]
-        env = {**os.environ, 'COMPOSE_DISABLE_ENV_FILE': '1', 'TUNNEL_IMAGE': runner_image}
-        subprocess.run(side + ['start', 'tunnel-runner'], check=False, env=env)
 
     common = [
         sys.executable, '-I', '-B', str(HOST),
@@ -92,15 +85,20 @@ def main() -> int:
         print('+', ' '.join(cmd), flush=True)
         return subprocess.run(cmd, check=False).returncode
 
-    if invoke('renew') != 0:
-        # Allow rules missing/drifted: reinstall from durable policy then renew.
+    # On boot the guard is deny-only and install requires a stopped runner.
+    # If already running, renew only; never overwrite a drifted table on failure.
+    state = run(DOCKER + ['inspect', '--format', '{{.State.Status}}', runner])
+    if state in ('created', 'exited'):
         if invoke('install') != 0:
             return 1
-        if side is not None:
-            env = {**os.environ, 'COMPOSE_DISABLE_ENV_FILE': '1', 'TUNNEL_IMAGE': runner_image}
-            subprocess.run(side + ['start', 'tunnel-runner'], check=False, env=env)
-        if invoke('renew') != 0:
-            return 1
+        side = DOCKER + ['compose', '--env-file', '/dev/null', '--project-directory', str(project),
+                         '-p', 'db-relay-tunnels', '-f', str(project / 'compose.tunnels.yaml')]
+        env = {**os.environ, 'COMPOSE_DISABLE_ENV_FILE': '1', 'TUNNEL_IMAGE': runner_image}
+        subprocess.run(side + ['start', 'tunnel-runner'], check=True, env=env)
+    elif state != 'running':
+        return 1
+    if invoke('renew') != 0:
+        return 1
 
     maintain = [
         sys.executable, '-I', '-B', str(HOST), 'maintain',

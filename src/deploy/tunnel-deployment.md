@@ -17,7 +17,7 @@ args=(--project "$P" --relay-version "$RELAY_VERSION" --relay-image "$RELAY_ID")
 
 `P` 的路径信任与 Ubuntu updater 的 `trusted(..., directory=True)` 一致：绝对、规范路径，从 `/` 到项目及 updater 运行目录的每一级都必须 root 持有、无符号链接、无组/其他用户写权限。仅项目名或发行版目录惯例不是信任依据；拒绝时用 `namei -l -- "$P"` 定位异常，**不要**用 `realpath` 绕过链接、递归改权或为面板路径设例外。项目名本身不是额外白名单；helper 也拒绝访问任何 `.env*` 路径组件。额外的 root policy/proof 文件必须是单硬链接普通文件；专用 UID 10001 socket 子目录不是受信任的 root 父目录。
 
-preflight 仅检查实际运行中的 relay（工作目录、Compose 项目和服务、管理标签、运行契约、OCI 版本、镜像 ID、用户、健康、host 网络），验证恰好三个路径挂载：`data/relay → /data` 可写，`data/secrets/admin_password → /run/secrets/admin_password` 只读，`data/updater/run → /run/relay-updater` 只读。只输出指定 inspect 字段，不检查变量或密码值；验证 updater systemd 服务为 active、root:10001 `0660` Unix socket 是活的，仅取 `/status` 状态行。已有升级事务时不继续。不要用裸 `docker inspect`、`docker compose config` 或输出配置文件排障。
+preflight 仅检查实际运行中的 relay（工作目录、Compose 项目和服务、管理标签、运行契约、OCI 版本、镜像 ID、用户、健康、host 网络），验证恰好三个路径挂载：`data/relay → /data` 可写，`data/secrets/admin_password → /run/secrets/admin_password` 只读，`data/updater/run → /run/relay-updater` 只读。只输出指定 inspect 字段，不检查变量或密码值；验证 updater systemd 服务为 active、root:10001 `0660` Unix socket 是活的，仅取 `/status` 的版本、状态和回退标识。未完成的升级、人工恢复状态或版本不符时不继续；已完成且标记与更新器状态吻合的回退快照原样保留。不要用裸 `docker inspect`、`docker compose config` 或输出配置文件排障。
 
 **回退准备：** 同一维护窗口内避免并行更新。按既有运维流程留存上一个合格 relay 的不可变镜像、版本、三项挂载和既有管理标签；保存可恢复的一致性 relay 数据备份与受控部署配置、已有活动/回退记录。涉及已有隧道配置时必须成对保留密文和它的密钥，备份按秘密介质管理；不要输出、复制到工单或在本流程读取其内容。恢复演练由现有备份系统承担，sidecar 不复制/接触这些文件。缺备份停止。无需停/迁移 Redis。
 

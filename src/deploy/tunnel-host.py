@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import argparse
 import fcntl
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
@@ -336,6 +337,26 @@ def clean_project(project):
     return trusted(project)
 
 
+def check_updater(transaction, version, status):
+    # Ubuntu intentionally retains the last successful transaction for web rollback.
+    # A directory alone is neither evidence of an active update nor proof of success.
+    need(type(status) is dict and status.get('enabled') is True and
+         status.get('state') in ('idle', 'available', 'downloaded', 'succeeded', 'rolled_back',
+                                 'checking', 'downloading') and status.get('currentVersion') == version,
+         'updater busy, unavailable or version mismatch')
+    if not os.path.lexists(transaction):
+        need(status.get('canRollback') is False, 'missing updater transaction')
+        return
+    trusted(transaction)
+    applied = os.path.lexists(transaction / 'applied')
+    rolled_back = os.path.lexists(transaction / 'rolled-back')
+    need(applied != rolled_back and status.get('canRollback') is applied,
+         'pending updater transaction; stop here')
+    for name in (('backup-ready', 'applied') if applied else ('rolled-back',)):
+        marker = trusted(transaction / name, False)
+        need(marker.stat().st_size == 3 and marker.read_bytes() == b'yes', 'invalid updater marker')
+
+
 def preflight(project, version, relay_image):
     need(re.fullmatch(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)', version) and
          re.fullmatch(r'sha256:[a-f0-9]{64}', relay_image), 'supply release-approved version and image ID')
@@ -361,8 +382,15 @@ def preflight(project, version, relay_image):
         s.settimeout(3)
         s.connect(str(sock))
         s.sendall(b'GET /status HTTP/1.0\r\nHost: localhost\r\n\r\n')
-        need(re.match(rb'HTTP/1\.[01] 200 ', s.makefile('rb').readline(64)), 'updater unavailable')
-    need(not (project / 'data/updater/transaction').exists(), 'pending updater transaction; stop here')
+        try:
+            with http.client.HTTPResponse(s) as response:
+                response.begin()
+                need(response.status == 200, 'updater unavailable')
+                body = response.read(16385)
+                need(len(body) <= 16384, 'oversized updater status')
+        except http.client.HTTPException:
+            raise ValueError('invalid updater response') from None
+    check_updater(project / 'data/updater/transaction', version, json.loads(body, object_pairs_hook=unique))
     return run_dir
 
 
