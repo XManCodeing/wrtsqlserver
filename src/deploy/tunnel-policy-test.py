@@ -268,7 +268,10 @@ class Contract(unittest.TestCase):
             (tx / 'backup-ready').write_bytes(b'yes')
             for state in ('idle', 'available', 'downloaded', 'succeeded'):
                 check(state=state)
-            for bad in (dict(state='applying'), dict(state='manual_recovery'), dict(state='rolling_back'),
+            for phase in ('check', 'download'):
+                check(state='failed', phase=phase)
+            for bad in (dict(state='failed', phase='apply'), dict(state='failed', phase='version'),
+                        dict(state='applying'), dict(state='manual_recovery'), dict(state='rolling_back'),
                         dict(enabled=False), dict(canRollback=False), dict(currentVersion='1.2.11')):
                 with self.subTest(bad=bad), self.assertRaises(ValueError): check(**bad)
             (tx / 'rolled-back').write_bytes(b'yes')

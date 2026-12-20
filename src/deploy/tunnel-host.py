@@ -340,9 +340,12 @@ def clean_project(project):
 def check_updater(transaction, version, status):
     # Ubuntu intentionally retains the last successful transaction for web rollback.
     # A directory alone is neither evidence of an active update nor proof of success.
-    need(type(status) is dict and status.get('enabled') is True and
-         status.get('state') in ('idle', 'available', 'downloaded', 'succeeded', 'rolled_back',
-                                 'checking', 'downloading') and status.get('currentVersion') == version,
+    # A failed remote lookup/download never replaces a running container. Still
+    # require a matching local version, a healthy relay and consistent markers.
+    need(type(status) is dict and status.get('enabled') is True and status.get('currentVersion') == version and
+         (status.get('state') in ('idle', 'available', 'downloaded', 'succeeded', 'rolled_back',
+                                  'checking', 'downloading') or
+          (status.get('state') == 'failed' and status.get('phase') in ('check', 'download'))),
          'updater busy, unavailable or version mismatch')
     if not os.path.lexists(transaction):
         need(status.get('canRollback') is False, 'missing updater transaction')
