@@ -65,14 +65,18 @@ func (m *tunnelManager) unlock() { <-m.gate }
 // call sends a single request. Ambiguous outcomes invalidate the session rather than replay a mutation.
 func (m *tunnelManager) call(ctx context.Context, q devtunnel.Request) (devtunnel.Status, error) {
 	var zero devtunnel.Status
-	id, err := randomToken()
-	if err != nil {
-		return zero, errTunnelIPC
-	}
 	m.revision = max(m.revision+1, time.Now().UnixNano())
 	q.Boot = m.boot
 	q.Revision = m.revision
-	q.RequestID = id
+	if q.Action == "heartbeat" {
+		q.RequestID = devtunnel.HeartbeatID(q.Revision)
+	} else {
+		id, err := randomToken()
+		if err != nil {
+			return zero, errTunnelIPC
+		}
+		q.RequestID = id
+	}
 	timeout := 2 * time.Second
 	if q.Action == "open" || q.Action == "probe" {
 		timeout = 8 * time.Second

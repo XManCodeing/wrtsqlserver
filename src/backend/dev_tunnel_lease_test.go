@@ -44,6 +44,10 @@ func TestDevTunnelDraftOverLeaseSocket(t *testing.T) {
 			http.Error(w, "stale", 409)
 			return
 		}
+		if q.Action == "heartbeat" && q.RequestID != devtunnel.HeartbeatID(q.Revision) {
+			http.Error(w, "heartbeat not bound to its revision", 400)
+			return
+		}
 		ids[q.RequestID] = true
 		last = q.Revision
 		switch q.Action {

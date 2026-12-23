@@ -3,9 +3,12 @@ package devtunnel
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math"
 	"net"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -13,6 +16,22 @@ import (
 const lease = 15 * time.Second
 const maxProjects = 32
 const registrationWait = 6 * time.Second
+
+// The only duration ceiling is the nanosecond range of time.Duration.
+const maxDurationSeconds = math.MaxInt64 / int64(time.Second)
+
+// ValidDurationMinutes checks whole project minutes before conversion to IPC seconds.
+func ValidDurationMinutes(minutes int) bool {
+	return minutes > 0 && int64(minutes) <= maxDurationSeconds/60
+}
+
+const heartbeatPrefix = "hb-"
+
+// HeartbeatID binds a renewal to its revision in a namespace distinct from random hex IDs.
+// Keep the existing 64-character wire format for older runners.
+func HeartbeatID(revision int64) string {
+	return fmt.Sprintf("%s%0*d", heartbeatPrefix, 64-len(heartbeatPrefix), revision)
+}
 
 type Request struct {
 	Action          string `json:"action"`
@@ -194,6 +213,12 @@ func (r *runner) control(ctx context.Context, q Request) (Status, error) {
 	if !validID(q.Boot) || !validID(q.RequestID) || q.Revision <= 0 {
 		return Status{}, errInvalid
 	}
+	// Revision-bound heartbeats cannot reuse an ID with a newer revision. Keep
+	// the namespace reserved and retain the full history for legacy requests.
+	sequencedHeartbeat := strings.HasPrefix(q.RequestID, heartbeatPrefix)
+	if sequencedHeartbeat && (q.Action != "heartbeat" || q.RequestID != HeartbeatID(q.Revision)) {
+		return Status{}, errStale
+	}
 	if q.Action == "reset" {
 		if q.Boot == r.boot || r.retired[q.Boot] || q.Revision <= r.resetRev {
 			return Status{}, errStale
@@ -227,7 +252,7 @@ func (r *runner) control(ctx context.Context, q Request) (Status, error) {
 		if q.Action != "disable" && q.Action != "close" {
 			return Status{}, errBusy
 		}
-	} else {
+	} else if !sequencedHeartbeat {
 		r.seen[q.RequestID] = struct{}{}
 	}
 	r.rev = q.Revision
@@ -271,7 +296,7 @@ func (r *runner) control(ctx context.Context, q Request) (Status, error) {
 		if !validCredentials(q) {
 			return Status{}, errInvalid
 		}
-		if !validID(q.ProjectID) || !validDomain(q.Domain) || q.DurationSeconds < 1 || q.DurationSeconds > 86400 {
+		if !validID(q.ProjectID) || !validDomain(q.Domain) || q.DurationSeconds < 1 || q.DurationSeconds > maxDurationSeconds {
 			return Status{}, errInvalid
 		}
 		if len(r.projects) >= maxProjects || r.projects[q.ProjectID] != nil {

@@ -370,8 +370,12 @@ func (m *tunnelManager) edit(w http.ResponseWriter, action string, in tunnelInpu
 		p := in.project
 		p.Name = strings.TrimSpace(p.Name)
 		p.Domain = strings.ToLower(p.Domain)
-		if !validName(p.Name) || strings.IndexFunc(p.Name, unicode.IsControl) >= 0 || p.Domain != "" && !tunnelDomain(p.Domain) || !tunnelEndpoint(p.Target) || p.DurationMinutes < 1 || p.DurationMinutes > 1440 {
-			apiError(w, 400, "invalid name, domain, IP:port or duration (1–1440 minutes)")
+		if !validName(p.Name) || strings.IndexFunc(p.Name, unicode.IsControl) >= 0 || p.Domain != "" && !tunnelDomain(p.Domain) || !tunnelEndpoint(p.Target) {
+			apiError(w, 400, "invalid name, domain or IP:port")
+			return
+		}
+		if !devtunnel.ValidDurationMinutes(p.DurationMinutes) {
+			apiError(w, 400, "开启时长无效，请填写正整数分钟，数值过大时请缩短时长。")
 			return
 		}
 		if p.ID == "" {
@@ -474,7 +478,7 @@ func (m *tunnelManager) operate(ctx context.Context, w http.ResponseWriter, acti
 		if action == "probe" {
 			break
 		}
-		if !tunnelDomain(p.Domain) || p.DurationMinutes < 1 || p.DurationMinutes > 1440 || !closedProject(s, true, id) {
+		if !tunnelDomain(p.Domain) || !devtunnel.ValidDurationMinutes(p.DurationMinutes) || !closedProject(s, true, id) {
 			apiError(w, 409, "project domain, duration or state is not ready")
 			return
 		}

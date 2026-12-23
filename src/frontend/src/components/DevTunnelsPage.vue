@@ -79,8 +79,9 @@ async function save() {
     ok = await submit('save-server', () => api.saveTunnelServer(server.value.trim(), token.value))
   } else if (dialog.value === 'project') {
     const input = { ...draft.value, name: draft.value.name.trim(), domain: draft.value.domain.trim(), target: draft.value.target.trim() }
-    if (!input.name || !Number.isInteger(input.durationMinutes) || input.durationMinutes < 1 || input.durationMinutes > 1440) {
-      validation.value = '请填写名称和 1–1440 分钟的时长。'; return
+    if (!input.name) { validation.value = '请填写项目名称。'; return }
+    if (!Number.isSafeInteger(input.durationMinutes) || input.durationMinutes < 1) {
+      validation.value = '开启时长请填写正整数分钟。'; return
     }
     const [ip, port, extra] = input.target.split(':')
     if (extra !== undefined || !isIPv4(ip) || !/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535 ||
@@ -185,7 +186,7 @@ async function serviceAction(action: 'cert-generate' | 'cert-export') {
                 :fetch-suggestions="suggestTargets" :suffix-icon="targetOptions.length ? ArrowDown : undefined"
                 placeholder="选择或输入，如 192.168.10.57:11434" @input="validation = ''" />
             </el-form-item>
-            <el-form-item label="开启时长（分钟）" required><el-input-number v-model="draft.durationMinutes" :min="1" :max="1440" :precision="0" controls-position="right" /></el-form-item>
+            <el-form-item label="开启时长（分钟）" required><el-input-number v-model="draft.durationMinutes" :min="1" :precision="0" controls-position="right" /></el-form-item>
           </div>
           <p class="field-help compact-help">{{ targetHelp }}</p>
         </template>

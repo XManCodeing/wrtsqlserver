@@ -373,6 +373,27 @@ func TestDevTunnelRunnerActionsAndRecovery(t *testing.T) {
 	}
 }
 
+// TestDevTunnelCustomMinutes checks the stored minutes and the runner's wire unit.
+func TestDevTunnelCustomMinutes(t *testing.T) {
+	app, f, cookie, csrf := tunnelTestApp(t)
+	tunnelPost(t, app, cookie, csrf, "save-server", map[string]string{"server": "192.168.50.1:7000", "token": "test-fixture"}, 200)
+	tunnelPost(t, app, cookie, csrf, "cert-generate", struct{}{}, 200)
+	p := tunnelProject{Name: "week", Target: draftTarget, Domain: "week.example", DurationMinutes: 7 * 24 * 60}
+	v := tunnelPost(t, app, cookie, csrf, "save-project", p, 200)
+	v = tunnelPost(t, app, cookie, csrf, "open", map[string]string{"id": v.Projects[0].ID}, 200)
+	if v.Projects[0].DurationMinutes != p.DurationMinutes || v.Projects[0].State != "open" {
+		t.Fatal("multi-day duration was not preserved on open")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, q := range f.calls {
+		if q.Action == "open" && q.DurationSeconds == 7*24*60*60 {
+			return
+		}
+	}
+	t.Fatal("runner did not receive the full seven-day duration")
+}
+
 // A draft with a target alone can probe, but cannot enable or open. Verify nothing else reaches the runner.
 func TestDevTunnelDisabledDraftProbe(t *testing.T) {
 	app, f, cookie, csrf := tunnelTestApp(t)
@@ -396,8 +417,16 @@ func TestDevTunnelDisabledDraftProbe(t *testing.T) {
 	f.s.Targets = nil
 	f.mu.Unlock()
 	tunnelPost(t, app, cookie, csrf, "probe", id, 403)
+	p.ID = id["id"]
 	p.DurationMinutes = 1441
-	tunnelPost(t, app, cookie, csrf, "save-project", p, 400)
+	v = tunnelPost(t, app, cookie, csrf, "save-project", p, 200)
+	if v.Projects[0].DurationMinutes != p.DurationMinutes {
+		t.Fatal("editing a draft truncated the requested duration")
+	}
+	for _, minutes := range []int{0, -1, 1 << 30} {
+		p.DurationMinutes = minutes
+		tunnelPost(t, app, cookie, csrf, "save-project", p, 400)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	probes := 0

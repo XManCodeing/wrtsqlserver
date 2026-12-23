@@ -148,10 +148,17 @@ for (const bad of ['localhost:11434', 'http://192.168.10.57:80', '192.168.10.256
   await handlers.save()
   assert.match(handlers.validation.value, /IPv4/); assert.equal(posts.length, count)
 }
-const manual = { ...row, target: '192.168.10.57:11434', state: 'closed', targetAllowed: true }
+const manual = { ...row, target: '192.168.10.57:11434', state: 'closed', targetAllowed: true, durationMinutes: 10080 }
 handlers.draft.value.target = ` ${manual.target} `
 assert.match(handlers.targetHelp.value, /草稿/)
+for (const minutes of [0, -1, 1.5, null, Number.MAX_SAFE_INTEGER + 1]) {
+  handlers.draft.value.durationMinutes = minutes
+  await handlers.save()
+  assert.match(handlers.validation.value, /正整数/); assert.equal(posts.length, count)
+}
+handlers.draft.value.durationMinutes = manual.durationMinutes
 await handlers.save()
+assert.equal(posts.at(-1).durationMinutes, 10080)
 assert.equal(posts.at(-1).target, manual.target); assert.equal(posts.length, count + 1)
 assert.equal(handlers.canProbe({ ...manual, targetAllowed: undefined }), false, 'old snapshot: only presets')
 localModel.status.value = { ...localModel.status.value, targetLan: '192.168.10.0/24', projects: [manual, row] }
@@ -161,6 +168,7 @@ assert.deepEqual(handlers.suggestTargets('11434'), [{ value: manual.target }])
 assert.equal(handlers.canProbe(manual), true); assert.equal(handlers.canOpen(manual), true)
 assert.equal(handlers.canProbe({ ...row, targetAllowed: false }), false, 'server decision overrides presets')
 await handlers.projectAction(manual, 'probe'); await handlers.projectAction(manual, 'open')
+assert.match(alerts.at(-1)[0], /10080 分钟/)
 assert.deepEqual(posts.slice(-2), ['probe', 'open'])
 cleanup.forEach(fn => fn())
 console.log('Dev tunnels: backend-redacted server/domain display, isolated TCP probe, confirmed POST snapshots, transition guards, secure export, copy and recovery passed')

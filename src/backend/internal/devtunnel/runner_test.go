@@ -90,6 +90,70 @@ func (f *fixture) must(action string) Status {
 	}
 	return s
 }
+
+// TestLongTunnelExpiry advances a simulated clock while keeping the independent lease and proof valid.
+func TestLongTunnelExpiry(t *testing.T) {
+	f := setup(t)
+	m := newMock()
+	close(m.reg)
+	f.r.launch = func(Request) (child, error) { return m, nil }
+	for _, seconds := range []int64{0, -1, maxDurationSeconds + 1} {
+		f.q.DurationSeconds = seconds
+		if _, err := f.r.control(context.Background(), f.next("open")); err != errInvalid {
+			t.Fatalf("invalid duration %d: %v", seconds, err)
+		}
+	}
+	const week = 7 * 24 * time.Hour
+	f.q.DurationSeconds = int64(week / time.Second)
+	deadline := f.now.Add(week)
+	if s := f.must("open"); s.Projects[f.q.ProjectID].ExpiresAt != deadline.Unix() {
+		t.Fatal("incorrect multi-day expiry")
+	}
+	// Model successful renewals up to the last second without real-time waits.
+	f.now = deadline.Add(-time.Second)
+	f.r.until = f.now.Add(lease)
+	if err := WriteVerifiedProof(f.r.store.dir, []byte(fakePolicy), f.now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if s := f.must("status"); s.Projects[f.q.ProjectID].State != "open" {
+		t.Fatal("project stopped before its configured deadline")
+	}
+	f.now = deadline
+	if s := f.must("status"); len(s.Projects) != 0 || !s.Enabled {
+		t.Fatal("deadline did not close just the expired tunnel")
+	}
+}
+
+// TestHeartbeatIDs checks that routine renewals never exhaust the bounded command history.
+func TestHeartbeatIDs(t *testing.T) {
+	f := setup(t)
+	before := len(f.r.seen)
+	var q Request
+	for range 4 {
+		q = f.next("heartbeat")
+		q.RequestID = HeartbeatID(q.Revision)
+		f.now = f.now.Add(3 * time.Second)
+		if _, err := f.r.control(context.Background(), q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(f.r.seen) != before || !f.r.until.Equal(f.now.Add(lease)) {
+		t.Fatal("heartbeats should only advance the lease and revision")
+	}
+	if _, err := f.r.control(context.Background(), q); err != errStale {
+		t.Fatal("duplicate heartbeat accepted")
+	}
+	q.Revision++
+	if _, err := f.r.control(context.Background(), q); err != errStale {
+		t.Fatal("heartbeat ID reused with a different revision")
+	}
+	q.Action = "disable"
+	q.RequestID = HeartbeatID(q.Revision)
+	if _, err := f.r.control(context.Background(), q); err != errStale {
+		t.Fatal("command accepted a reserved heartbeat ID")
+	}
+}
+
 func TestExpiryAndLatch(t *testing.T) {
 	for _, why := range []string{"duration", "heartbeat", "proof", "policy"} {
 		t.Run(why, func(t *testing.T) {
