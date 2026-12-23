@@ -1,4 +1,4 @@
-import type { TunnelBundle, TunnelDraft, TunnelStatus } from './composables/devTunnelState'
+import type { TunnelBundle, TunnelDraft, TunnelServerDraft, TunnelStatus } from './composables/devTunnelState'
 import type { PortsApplyInput, PortsStatus } from './composables/portsState'
 import type { OnlineUpdateSource } from './composables/onlineSourceState'
 import type { OnlineUpdateStatus } from './composables/onlineUpdateState'
@@ -114,8 +114,12 @@ export function canExportCertificate(secure: boolean, location: Pick<Location, '
 export const api = {
   devTunnels: () => request<TunnelStatus>('/dev-tunnels'),
   saveTunnelServer: (server: string, token?: string) => request<TunnelStatus>('/dev-tunnels/save-server', 'POST', { server, ...(token ? { token } : {}) }),
+  /** 保存共享令牌和可被项目单独指定的服务器列表。@param servers 服务器草稿，空地址表示保留原值。@param token 新令牌，空则保留。@returns 脱敏后的隧道状态。 */
+  saveTunnelServers: (servers: TunnelServerDraft[], token?: string) => request<TunnelStatus>('/dev-tunnels/save-server', 'POST', { servers, ...(token ? { token } : {}) }),
   saveTunnelProject: (draft: TunnelDraft) => request<TunnelStatus>('/dev-tunnels/save-project', 'POST', draft),
-  tunnelProjectAction: (action: 'delete-project' | 'open' | 'close' | 'probe', id: string) => request<TunnelStatus>(`/dev-tunnels/${action}`, 'POST', { id }),
+  /** 只开启用户确认过的项目配置。@param id 项目 ID。@param openRevision 确认时的版本。@returns 最新状态。 */
+  openTunnelProject: (id: string, openRevision: string) => request<TunnelStatus>('/dev-tunnels/open', 'POST', { id, openRevision }),
+  tunnelProjectAction: (action: 'delete-project' | 'close' | 'probe', id: string) => request<TunnelStatus>(`/dev-tunnels/${action}`, 'POST', { id }),
   tunnelAction: (action: 'cert-generate') => request<TunnelStatus>(`/dev-tunnels/${action}`, 'POST', {}),
   exportTunnelCertificate: async () => {
     if (!canExportCertificate(window.isSecureContext, window.location)) throw new Error('请在受信任的 HTTPS 或本机页面导出。')

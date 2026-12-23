@@ -9,7 +9,7 @@ import (
 
 func TestDevTunnelLocalAuthority(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "pki")
-	if exp, e := tunnelCertStatus(dir); e != nil || exp != "" {
+	if exp, ca, e := tunnelCertStatus(dir); e != nil || exp != "" || ca != "" {
 		t.Fatalf("fresh status: %v", e)
 	}
 	if e := tunnelGenerateCerts(dir); e != nil {

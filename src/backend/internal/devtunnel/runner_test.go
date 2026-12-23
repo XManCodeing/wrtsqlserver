@@ -91,6 +91,33 @@ func (f *fixture) must(action string) Status {
 	return s
 }
 
+// TestTwoRelayDestinations exercises real policy and child lifecycle handling
+// with two synthetic frpc processes on the same permitted relay port.
+func TestTwoRelayDestinations(t *testing.T) {
+	f := setup(t)
+	setTestPolicy(t, f, "*:17001", f.q.Target)
+	launched := map[string]string{}
+	f.r.launch = func(q Request) (child, error) {
+		launched[q.ProjectID] = q.Server
+		m := newMock()
+		close(m.reg)
+		return m, nil
+	}
+	first := f.q.ProjectID
+	f.q.Server = "8.8.8.8:17001"
+	f.must("open")
+	f.q.Server, f.q.ProjectID, f.q.Domain = "1.1.1.1:17001", "pr-2", "two.dev.example"
+	f.must("open")
+	s := f.must("status")
+	if len(launched) != 2 || launched[first] != "8.8.8.8:17001" || launched[f.q.ProjectID] != f.q.Server ||
+		s.Projects[first].State != "open" || s.Projects[f.q.ProjectID].State != "open" {
+		t.Fatal("two independent relay destinations were not kept active")
+	}
+	if s = f.must("close"); len(s.Projects) != 1 || s.Projects[first].State != "open" {
+		t.Fatal("closing the second relay affected the first")
+	}
+}
+
 // TestLongTunnelExpiry advances a simulated clock while keeping the independent lease and proof valid.
 func TestLongTunnelExpiry(t *testing.T) {
 	f := setup(t)

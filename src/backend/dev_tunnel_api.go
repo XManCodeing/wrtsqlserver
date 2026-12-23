@@ -20,11 +20,18 @@ import (
 type tunnelViewProject struct {
 	tunnelProject
 	devtunnel.ProjectStatus
-	TargetAllowed bool `json:"targetAllowed"`
+	TargetAllowed bool   `json:"targetAllowed"`
+	OpenRevision  string `json:"openRevision"`
+}
+type tunnelViewServer struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Server string `json:"server"`
 }
 type tunnelView struct {
 	Server          string              `json:"server"`
 	ServerSet       bool                `json:"serverSet"`
+	Servers         []tunnelViewServer  `json:"servers"`
 	TokenSet        bool                `json:"tokenSet"`
 	Enabled         bool                `json:"enabled"`
 	RunnerAvailable bool                `json:"runnerAvailable"`
@@ -125,8 +132,11 @@ func redactTunnelServer(server string) string {
 // Domains and the frps endpoint are redacted here; plaintext never leaves the encrypted store via this API.
 func (m *tunnelManager) writeView(w http.ResponseWriter, c tunnelConfig, s devtunnel.Status, available bool) {
 	v := tunnelView{
-		Server: redactTunnelServer(c.Server), ServerSet: c.Server != "", TokenSet: c.Token != "",
-		RunnerAvailable: available, Projects: []tunnelViewProject{}, Targets: []string{},
+		Server: redactTunnelServer(c.Server), ServerSet: len(c.Servers) > 0, TokenSet: c.Token != "",
+		Servers: []tunnelViewServer{}, RunnerAvailable: available, Projects: []tunnelViewProject{}, Targets: []string{},
+	}
+	for _, item := range c.Servers {
+		v.Servers = append(v.Servers, tunnelViewServer{ID: item.ID, Name: item.Name, Server: redactTunnelServer(item.Server)})
 	}
 	if available {
 		v.Enabled = s.Enabled
@@ -136,34 +146,49 @@ func (m *tunnelManager) writeView(w http.ResponseWriter, c tunnelConfig, s devtu
 			v.TargetLAN = s.TargetLAN
 		}
 	}
-	for _, p := range c.Projects {
-		shown := p
-		shown.Domain = redactTunnelDomain(p.Domain)
-		v.Projects = append(v.Projects, tunnelViewProject{
-			tunnelProject: shown, ProjectStatus: projectState(s, available, p.ID),
-			TargetAllowed: available && s.PermitsTarget(p.Target),
-		})
-	}
+	var ca string
 	dir, err := m.certDir(false)
 	if err == nil {
-		v.CertExpiresAt, err = tunnelCertStatus(dir)
+		v.CertExpiresAt, ca, err = tunnelCertStatus(dir)
 	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		apiError(w, 500, "unable to read tunnel certificate status")
 		return
 	}
+	for _, p := range c.Projects {
+		relay, _ := tunnelProjectServer(c, p)
+		revision, err := tunnelOpenRevision(p, relay, c.Token, ca)
+		if err != nil {
+			apiError(w, 500, "unable to prepare tunnel confirmation")
+			return
+		}
+		shown := p
+		shown.Domain = redactTunnelDomain(p.Domain)
+		v.Projects = append(v.Projects, tunnelViewProject{
+			tunnelProject: shown, ProjectStatus: projectState(s, available, p.ID),
+			TargetAllowed: available && s.PermitsTarget(p.Target), OpenRevision: revision,
+		})
+	}
 	writeJSON(w, 200, v)
+}
+
+type tunnelProjectRef struct {
+	ID string `json:"id"`
+}
+
+type tunnelOperation struct {
+	tunnelProjectRef
+	OpenRevision string `json:"openRevision"`
 }
 
 type tunnelInput struct {
 	project tunnelProject
 	server  struct {
-		Server string `json:"server"`
-		Token  string `json:"token"`
+		Server  string          `json:"server"`
+		Token   string          `json:"token"`
+		Servers *[]tunnelServer `json:"servers"`
 	}
-	id struct {
-		ID string `json:"id"`
-	}
+	op     tunnelOperation
 	export struct {
 		Confirm bool `json:"confirm"`
 	}
@@ -178,8 +203,10 @@ func decodeTunnelAction(w http.ResponseWriter, r *http.Request, action string) (
 		dst = &in.project
 	case "save-server":
 		dst = &in.server
-	case "open", "probe", "close", "delete-project":
-		dst = &in.id
+	case "open":
+		dst = &in.op
+	case "probe", "close", "delete-project":
+		dst = &in.op.tunnelProjectRef
 	case "cert-generate", "enable", "disable":
 		dst = &struct{}{}
 	case "cert-export":
@@ -235,6 +262,7 @@ func (app *App) handleDevTunnels(w http.ResponseWriter, r *http.Request) {
 		apiError(w, 500, "unable to read tunnel configuration")
 		return
 	}
+	normalizeTunnelConfig(&c)
 	if action == "cert-export" {
 		m.export(w)
 		return
@@ -251,7 +279,7 @@ func (app *App) handleDevTunnels(w http.ResponseWriter, r *http.Request) {
 	case "cert-generate":
 		m.generate(w, c, s, available)
 	default:
-		m.operate(ctx, w, action, in.id.ID, c, s, available)
+		m.operate(ctx, w, action, in.op, c, s, available)
 	}
 }
 
@@ -359,9 +387,22 @@ func (m *tunnelManager) edit(w http.ResponseWriter, action string, in tunnelInpu
 			apiError(w, 400, "invalid tunnel server or token")
 			return
 		}
-		// Empty server keeps the current endpoint, matching token omit-to-preserve.
-		if server != "" {
-			c.Server = server
+		if in.server.Servers != nil && server != "" {
+			apiError(w, 400, "specify either server or servers")
+			return
+		}
+		if in.server.Servers != nil {
+			if msg := applyTunnelServers(&c, *in.server.Servers); msg != "" {
+				code := 400
+				if strings.Contains(msg, "cannot remove") || strings.Contains(msg, "too many") {
+					code = 409
+				}
+				apiError(w, code, msg)
+				return
+			}
+		} else if server != "" && !applyLegacyTunnelServer(&c, server) {
+			apiError(w, 409, "use the server list to update multiple tunnel servers")
+			return
 		}
 		if in.server.Token != "" {
 			c.Token = in.server.Token
@@ -381,6 +422,10 @@ func (m *tunnelManager) edit(w http.ResponseWriter, action string, in tunnelInpu
 		if p.ID == "" {
 			if len(c.Projects) >= 256 {
 				apiError(w, 409, "project limit reached")
+				return
+			}
+			if msg := bindTunnelProjectServer(c, &p, ""); msg != "" {
+				apiError(w, 400, msg)
 				return
 			}
 			var err error
@@ -404,15 +449,19 @@ func (m *tunnelManager) edit(w http.ResponseWriter, action string, in tunnelInpu
 			if p.Domain == "" {
 				p.Domain = c.Projects[i].Domain
 			}
+			if msg := bindTunnelProjectServer(c, &p, c.Projects[i].ServerID); msg != "" {
+				apiError(w, 400, msg)
+				return
+			}
 			c.Projects[i] = p
 		}
 	case "delete-project":
-		i := tunnelIndex(c, in.id.ID)
+		i := tunnelIndex(c, in.op.ID)
 		if i < 0 {
 			apiError(w, 404, "project not found")
 			return
 		}
-		if !closedProject(s, available, in.id.ID) {
+		if !closedProject(s, available, in.op.ID) {
 			apiError(w, 409, "confirm project closed before deleting")
 			return
 		}
@@ -427,8 +476,13 @@ func (m *tunnelManager) edit(w http.ResponseWriter, action string, in tunnelInpu
 
 // openCA checks local relay configuration; it does not claim that a VPS is reachable.
 func (m *tunnelManager) openCA(c tunnelConfig) (string, bool) {
-	if !tunnelEndpoint(c.Server) || c.Token == "" || !tunnelValidToken(c.Token) {
+	if len(c.Servers) == 0 || c.Token == "" || !tunnelValidToken(c.Token) {
 		return "", false
+	}
+	for _, item := range c.Servers {
+		if !tunnelEndpoint(item.Server) {
+			return "", false
+		}
 	}
 	dir, err := m.certDir(false)
 	if err != nil {
@@ -438,9 +492,40 @@ func (m *tunnelManager) openCA(c tunnelConfig) (string, bool) {
 	return ca, err == nil && ca != ""
 }
 
+// prepareTunnelOpen checks the confirmed configuration under the mutation gate.
+// Only populate q with credentials from the same snapshot that passed the check.
+func (m *tunnelManager) prepareTunnelOpen(w http.ResponseWriter, q *devtunnel.Request, c tunnelConfig, p tunnelProject, confirmed string) bool {
+	relay, ok := tunnelProjectServer(c, p)
+	if !ok || !tunnelEndpoint(relay.Server) {
+		apiError(w, 409, "project server is not configured")
+		return false
+	}
+	ca, ready := m.openCA(c)
+	if !ready {
+		apiError(w, 409, "server, token or certificate is not ready")
+		return false
+	}
+	revision, err := tunnelOpenRevision(p, relay, c.Token, ca)
+	if err != nil {
+		apiError(w, 500, "unable to validate tunnel confirmation")
+		return false
+	}
+	if confirmed == "" || confirmed != revision {
+		apiError(w, 409, "隧道配置已变化或确认已失效，请刷新后重新确认开启。")
+		return false
+	}
+	q.Server = relay.Server
+	q.Token = c.Token
+	q.CAPem = ca
+	q.Domain = p.Domain
+	q.DurationSeconds = int64(p.DurationMinutes) * 60
+	return true
+}
+
 // operate sends an approved target-only TCP probe even for a draft. Opening requires isolation,
 // exact relay credentials, a domain and a closed project — no global arming switch.
-func (m *tunnelManager) operate(ctx context.Context, w http.ResponseWriter, action, id string, c tunnelConfig, s devtunnel.Status, available bool) {
+func (m *tunnelManager) operate(ctx context.Context, w http.ResponseWriter, action string, op tunnelOperation, c tunnelConfig, s devtunnel.Status, available bool) {
+	id := op.ID
 	if !available {
 		apiError(w, 503, "tunnel runner unavailable; state unknown")
 		return
@@ -457,7 +542,9 @@ func (m *tunnelManager) operate(ctx context.Context, w http.ResponseWriter, acti
 			apiError(w, 409, "server, token and certificate must be configured before opening projects")
 			return
 		}
-		q.Server = c.Server
+		if len(c.Servers) > 0 {
+			q.Server = c.Servers[0].Server
+		}
 	case "disable":
 	case "close", "open", "probe":
 		i := tunnelIndex(c, id)
@@ -489,15 +576,9 @@ func (m *tunnelManager) operate(ctx context.Context, w http.ResponseWriter, acti
 				return
 			}
 		}
-		var ok bool
-		if q.CAPem, ok = m.openCA(c); !ok {
-			apiError(w, 409, "server, token or certificate is not ready")
+		if !m.prepareTunnelOpen(w, &q, c, p, op.OpenRevision) {
 			return
 		}
-		q.Server = c.Server
-		q.Token = c.Token
-		q.Domain = p.Domain
-		q.DurationSeconds = int64(p.DurationMinutes) * 60
 	}
 	s, err := m.call(ctx, q)
 	if err != nil {

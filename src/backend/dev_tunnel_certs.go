@@ -132,19 +132,22 @@ func tunnelLoadPKI(dir string) (tunnelPKI, error) {
 	e = json.Unmarshal(data, &b)
 	return b, e
 }
-func tunnelCertStatus(dir string) (string, error) {
+
+// tunnelCertStatus returns the display expiry and the internal CA used to bind
+// open confirmations. Missing certificates are normal for a draft.
+func tunnelCertStatus(dir string) (expires, ca string, err error) {
 	b, e := tunnelLoadPKI(dir)
 	if errors.Is(e, os.ErrNotExist) {
-		return "", nil
+		return "", "", nil
 	}
 	if e != nil {
-		return "", e
+		return "", "", e
 	}
 	_, l, e := b.validate()
 	if e != nil {
-		return "", e
+		return "", "", e
 	}
-	return l.NotAfter.UTC().Format(time.RFC3339), nil
+	return l.NotAfter.UTC().Format(time.RFC3339), b.CA, nil
 }
 func tunnelUsablePKI(dir string) (tunnelPKI, error) {
 	b, e := tunnelLoadPKI(dir)

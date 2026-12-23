@@ -77,7 +77,11 @@ def worker(root, fd, chan, password):
             if cookie: headers['Cookie'] = cookie.split(';')[0]
             return json.loads(raw)
         finally: c.close()
-    def act(op, **kw): return api(BASE+'/'+op, kw)
+    def act(op, **kw):
+        if op == 'open':
+            project = next(p for p in api(BASE)['projects'] if p['id'] == kw['id'])
+            kw['openRevision'] = project['openRevision']
+        return api(BASE+'/'+op, kw)
     def control(op):
         chan.sendall(op.encode()); need(chan.recv(1) == b'1', 'controller failed '+op)
     def remote(n, path):

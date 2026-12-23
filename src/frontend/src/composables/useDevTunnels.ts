@@ -9,10 +9,13 @@ function isTunnelStatus(value: unknown): value is TunnelStatus {
     [v.enabled, v.isolated, v.runnerAvailable, v.tokenSet].every(flag => typeof flag === 'boolean') &&
     (v.targetLan === undefined || typeof v.targetLan === 'string') &&
     Array.isArray(v.targets) && v.targets.every(t => typeof t === 'string') &&
+    Array.isArray(v.servers) && v.servers.every(s => s && typeof s.id === 'string' && !!s.id &&
+      typeof s.name === 'string' && typeof s.server === 'string') &&
     Array.isArray(v.projects) && v.projects.every(p => p && typeof p.id === 'string' && !!p.id &&
+      typeof p.openRevision === 'string' && /^[0-9a-f]{64}$/.test(p.openRevision) &&
       (p.targetAllowed === undefined || typeof p.targetAllowed === 'boolean') &&
       [p.name, p.domain, p.target, p.state].every(t => typeof t === 'string') && Number.isInteger(p.durationMinutes) &&
-      Number.isFinite(p.expiresAt))
+      Number.isFinite(p.expiresAt) && (p.serverId === undefined || typeof p.serverId === 'string'))
 }
 
 /** 仅在该页面挂载且可见时读状态。写入不重试；写前的 GET 不可覆盖写后快照。 */

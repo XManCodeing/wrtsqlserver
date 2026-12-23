@@ -101,6 +101,11 @@ func tunnelPost(t *testing.T, app *App, c *http.Cookie, csrf, action string, bod
 	return view
 }
 
+// confirmedOpen copies only the project identity and revision shown to the caller.
+func confirmedOpen(p tunnelViewProject) map[string]string {
+	return map[string]string{"id": p.ID, "openRevision": p.OpenRevision}
+}
+
 func TestDevTunnelLegacyStorageAndAuth(t *testing.T) {
 	app, f, cookie, csrf := tunnelTestApp(t)
 	if err := app.store.Save(app.cfg); err != nil {
@@ -213,14 +218,14 @@ func TestDevTunnelSharedDomain(t *testing.T) {
 	}
 	model.ID = v.Projects[1].ID
 	modelID := map[string]string{"id": model.ID}
-	tunnelPost(t, app, cookie, csrf, "open", webID, 200)
+	tunnelPost(t, app, cookie, csrf, "open", confirmedOpen(v.Projects[0]), 200)
 	model.Name = "Qwen"
 	tunnelPost(t, app, cookie, csrf, "save-project", model, 200)
 	v = tunnelPost(t, app, cookie, csrf, "probe", modelID, 200)
 	if v.Projects[0].State != "open" || v.Projects[1].State != "closed" || v.Projects[1].Name != model.Name {
 		t.Fatal("saving or probing the second project changed the live mapping")
 	}
-	body, err := json.Marshal(modelID)
+	body, err := json.Marshal(confirmedOpen(v.Projects[1]))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +234,7 @@ func TestDevTunnelSharedDomain(t *testing.T) {
 		t.Fatal("expected a conflict naming the active project without exposing the domain")
 	}
 	tunnelPost(t, app, cookie, csrf, "close", webID, 200)
-	v = tunnelPost(t, app, cookie, csrf, "open", modelID, 200)
+	v = tunnelPost(t, app, cookie, csrf, "open", confirmedOpen(v.Projects[1]), 200)
 	if v.Projects[0].State != "closed" || v.Projects[1].State != "open" {
 		t.Fatal("domain not released after closing the first project")
 	}
@@ -268,7 +273,7 @@ func TestDevTunnelManualLANTarget(t *testing.T) {
 	if !v.Projects[0].TargetAllowed || v.TargetLAN != "192.168.50.0/24" || slices.Contains(v.Targets, p.Target) {
 		t.Fatal("manual authorization must be independent of presets")
 	}
-	v = tunnelPost(t, app, cookie, csrf, "open", id, 200)
+	v = tunnelPost(t, app, cookie, csrf, "open", confirmedOpen(v.Projects[0]), 200)
 	if v.Projects[0].State != "open" {
 		t.Fatal("manual endpoint did not open")
 	}
@@ -276,7 +281,7 @@ func TestDevTunnelManualLANTarget(t *testing.T) {
 	f.mu.Lock()
 	f.s.ExcludeHosts = append(f.s.ExcludeHosts, "192.168.50.77")
 	f.mu.Unlock()
-	tunnelPost(t, app, cookie, csrf, "open", id, 403)
+	tunnelPost(t, app, cookie, csrf, "open", confirmedOpen(v.Projects[0]), 403)
 }
 
 func TestDevTunnelRunnerActionsAndRecovery(t *testing.T) {
@@ -294,10 +299,10 @@ func TestDevTunnelRunnerActionsAndRecovery(t *testing.T) {
 	}
 	p.ID = v.Projects[0].ID
 	id := map[string]string{"id": p.ID}
-	tunnelPost(t, app, cookie, csrf, "open", id, 403)
+	tunnelPost(t, app, cookie, csrf, "open", confirmedOpen(v.Projects[0]), 403)
 	tunnelPost(t, app, cookie, csrf, "enable", none, 200)
 	tunnelPost(t, app, cookie, csrf, "probe", id, 403)
-	tunnelPost(t, app, cookie, csrf, "open", id, 403)
+	tunnelPost(t, app, cookie, csrf, "open", confirmedOpen(v.Projects[0]), 403)
 	// Empty domain on update must keep the stored plaintext domain for later opens.
 	keep := tunnelProject{ID: p.ID, Name: "web", Target: draftTarget, Domain: "", DurationMinutes: 30}
 	v = tunnelPost(t, app, cookie, csrf, "save-project", keep, 200)
@@ -307,7 +312,7 @@ func TestDevTunnelRunnerActionsAndRecovery(t *testing.T) {
 	p.Target = draftTarget
 	p.Domain = "project.example"
 	tunnelPost(t, app, cookie, csrf, "probe", id, 200)
-	v = tunnelPost(t, app, cookie, csrf, "open", id, 200)
+	v = tunnelPost(t, app, cookie, csrf, "open", confirmedOpen(v.Projects[0]), 200)
 	if v.Projects[0].ExpiresAt <= time.Now().Unix() || v.Projects[0].State != "open" {
 		t.Fatal("missing open acknowledgement")
 	}
@@ -315,7 +320,7 @@ func TestDevTunnelRunnerActionsAndRecovery(t *testing.T) {
 	tunnelPost(t, app, cookie, csrf, "delete-project", id, 409)
 	tunnelPost(t, app, cookie, csrf, "save-server", map[string]string{"server": "other.example:7000"}, 409)
 	tunnelPost(t, app, cookie, csrf, "close", id, 200)
-	tunnelPost(t, app, cookie, csrf, "open", id, 200)
+	tunnelPost(t, app, cookie, csrf, "open", confirmedOpen(v.Projects[0]), 200)
 	f.mu.Lock()
 	f.holdDisable = true
 	f.mu.Unlock()
@@ -330,7 +335,7 @@ func TestDevTunnelRunnerActionsAndRecovery(t *testing.T) {
 	f.mu.Lock()
 	f.unavailable = true
 	f.mu.Unlock()
-	tunnelPost(t, app, cookie, csrf, "open", id, 503)
+	tunnelPost(t, app, cookie, csrf, "open", confirmedOpen(v.Projects[0]), 503)
 	f.mu.Lock()
 	f.unavailable = false
 	f.mu.Unlock()
@@ -380,7 +385,7 @@ func TestDevTunnelCustomMinutes(t *testing.T) {
 	tunnelPost(t, app, cookie, csrf, "cert-generate", struct{}{}, 200)
 	p := tunnelProject{Name: "week", Target: draftTarget, Domain: "week.example", DurationMinutes: 7 * 24 * 60}
 	v := tunnelPost(t, app, cookie, csrf, "save-project", p, 200)
-	v = tunnelPost(t, app, cookie, csrf, "open", map[string]string{"id": v.Projects[0].ID}, 200)
+	v = tunnelPost(t, app, cookie, csrf, "open", confirmedOpen(v.Projects[0]), 200)
 	if v.Projects[0].DurationMinutes != p.DurationMinutes || v.Projects[0].State != "open" {
 		t.Fatal("multi-day duration was not preserved on open")
 	}
@@ -407,7 +412,7 @@ func TestDevTunnelDisabledDraftProbe(t *testing.T) {
 	if v.Enabled || v.Server != "" || v.TokenSet || v.CertExpiresAt != "" || v.Projects[0].Domain != "" || v.Projects[0].State != "closed" {
 		t.Fatal("probe mutated the draft or required a relay")
 	}
-	tunnelPost(t, app, cookie, csrf, "open", id, 409)
+	tunnelPost(t, app, cookie, csrf, "open", confirmedOpen(v.Projects[0]), 409)
 	f.mu.Lock()
 	f.s.Isolated = false
 	f.mu.Unlock()
@@ -491,6 +496,208 @@ func TestDevTunnelValidationAndExport(t *testing.T) {
 				t.Fatal("invalid export contract")
 			}
 		}
+	}
+}
+
+func TestDevTunnelPerProjectServer(t *testing.T) {
+	app, f, cookie, csrf := tunnelTestApp(t)
+	legacy := tunnelPost(t, app, cookie, csrf, "save-server", map[string]string{"server": "8.8.8.8:7000", "token": "test-fixture"}, 200)
+	if len(legacy.Servers) != 1 || legacy.Servers[0].ID != "legacy" || legacy.Servers[0].Server != "8.***.***.8:7000" {
+		t.Fatalf("legacy save did not become a named relay: %#v", legacy.Servers)
+	}
+	v := tunnelPost(t, app, cookie, csrf, "save-server", map[string]any{
+		"servers": []map[string]string{
+			{"id": "legacy", "name": "国内", "server": ""},
+			{"name": "国外", "server": "1.1.1.1:17001"},
+		},
+	}, 200)
+	if len(v.Servers) != 2 || v.Servers[1].Name != "国外" || v.Servers[1].Server != "1.***.***.1:17001" {
+		t.Fatalf("server list not saved: %#v", v.Servers)
+	}
+	if strings.Contains(fmt.Sprint(v), "1.1.1.1:17001") || strings.Contains(fmt.Sprint(v), "8.8.8.8:7000") {
+		t.Fatal("plaintext relay leaked")
+	}
+	tunnelPost(t, app, cookie, csrf, "cert-generate", struct{}{}, 200)
+	home := tunnelPost(t, app, cookie, csrf, "save-project", tunnelProject{Name: "home", Domain: "home.example", Target: draftTarget, DurationMinutes: 10, ServerID: v.Servers[0].ID}, 200)
+	away := tunnelPost(t, app, cookie, csrf, "save-project", tunnelProject{Name: "away", Domain: "away.example", Target: draftTarget, DurationMinutes: 10, ServerID: v.Servers[1].ID}, 200)
+	if home.Projects[0].ServerID != v.Servers[0].ID || away.Projects[1].ServerID != v.Servers[1].ID {
+		t.Fatal("project server assignment missing")
+	}
+	tunnelPost(t, app, cookie, csrf, "open", confirmedOpen(home.Projects[0]), 200)
+	both := tunnelPost(t, app, cookie, csrf, "open", confirmedOpen(away.Projects[1]), 200)
+	if both.Projects[0].State != "open" || both.Projects[1].State != "open" {
+		t.Fatal("both relays should be active")
+	}
+	remaining := tunnelPost(t, app, cookie, csrf, "close", map[string]string{"id": home.Projects[0].ID}, 200)
+	if remaining.Projects[0].State != "closed" || remaining.Projects[1].State != "open" {
+		t.Fatal("closing one relay affected the other")
+	}
+	f.mu.Lock()
+	var opened []string
+	var authorities []string
+	for _, q := range f.calls {
+		if q.Action == "open" {
+			opened = append(opened, q.Server)
+			if q.Token == "test-fixture" {
+				authorities = append(authorities, q.CAPem)
+			}
+		}
+	}
+	f.mu.Unlock()
+	if len(authorities) != 2 || authorities[0] == "" || authorities[0] != authorities[1] {
+		t.Fatal("the two relays must share the configured token and authority")
+	}
+	if !slices.Equal(opened, []string{"8.8.8.8:7000", "1.1.1.1:17001"}) {
+		t.Fatal("open did not use the project relay", opened)
+	}
+	tunnelPost(t, app, cookie, csrf, "close", map[string]string{"id": away.Projects[1].ID}, 200)
+	tunnelPost(t, app, cookie, csrf, "save-server", map[string]any{
+		"servers": []map[string]string{{"id": v.Servers[0].ID, "name": "国内", "server": ""}},
+	}, 409)
+	tunnelPost(t, app, cookie, csrf, "save-project", tunnelProject{Name: "bad", Target: draftTarget, DurationMinutes: 5, ServerID: "missing"}, 400)
+}
+
+// TestDevTunnelClearLastServer exercises migration on read and durable deletion
+// on save. A stored token alone must not bring back a previously deleted relay.
+func TestDevTunnelClearLastServer(t *testing.T) {
+	app, _, cookie, csrf := tunnelTestApp(t)
+	dir := app.devTunnels.dir
+	legacy := tunnelConfig{Server: "192.0.2.10:17001", Token: "fixture-token"}
+	if err := saveTunnelConfig(dir, legacy); err != nil {
+		t.Fatal(err)
+	}
+	read := func() tunnelView {
+		t.Helper()
+		r := requestAPI(app, "GET", tunnelTestBase, "", cookie, "")
+		var view tunnelView
+		if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &view) != nil {
+			t.Fatal("cannot read tunnel status")
+		}
+		return view
+	}
+	if v := read(); len(v.Servers) != 1 || v.Servers[0].ID != tunnelLegacyServerID {
+		t.Fatal("missing legacy relay")
+	}
+	if cfg, err := loadTunnelConfig(dir); err != nil || cfg.Servers != nil || cfg.Server != legacy.Server {
+		t.Fatal("reading a legacy configuration modified it")
+	}
+	clearLast := func() {
+		t.Helper()
+		v := tunnelPost(t, app, cookie, csrf, "save-server", map[string]any{"servers": []tunnelServer{}}, 200)
+		for _, view := range []tunnelView{v, read()} {
+			if view.ServerSet || view.Server != "" || view.Servers == nil || len(view.Servers) != 0 || !view.TokenSet {
+				t.Fatal("empty server list was not preserved across reload")
+			}
+		}
+		if cfg, err := loadTunnelConfig(dir); err != nil || cfg.Server != "" || len(cfg.Servers) != 0 || cfg.Token != legacy.Token {
+			t.Fatal("unexpected persisted server or token after deletion")
+		}
+	}
+	clearLast()
+	tunnelPost(t, app, cookie, csrf, "save-server", map[string]any{
+		"servers": []tunnelServer{{Name: "A", Server: "192.0.2.11:17001"}},
+	}, 200)
+	clearLast()
+}
+
+// TestDevTunnelLegacyServerGuard ensures legacy writes cannot retarget a
+// multi-server project or partially replace the shared token on rejection.
+func TestDevTunnelLegacyServerGuard(t *testing.T) {
+	app, _, cookie, csrf := tunnelTestApp(t)
+	const first, second = "192.0.2.10:17001", "192.0.2.11:17001"
+	legacy := tunnelConfig{Server: first, Token: "original", Projects: []tunnelProject{
+		{ID: "old", Name: "A", Target: draftTarget, DurationMinutes: 10},
+	}}
+	if err := saveTunnelConfig(app.devTunnels.dir, legacy); err != nil {
+		t.Fatal(err)
+	}
+	v := tunnelPost(t, app, cookie, csrf, "save-server", map[string]any{
+		"servers": []tunnelServer{{Name: "B", Server: second}, {ID: tunnelLegacyServerID, Name: "A"}},
+	}, 200)
+	if v.Projects[0].ServerID != v.Servers[1].ID || v.Projects[0].ServerID != tunnelLegacyServerID {
+		t.Fatal("reordering servers changed a migrated project's binding")
+	}
+	for _, address := range []string{first, "192.0.2.12:17001"} {
+		tunnelPost(t, app, cookie, csrf, "save-server", map[string]string{"server": address, "token": "rejected"}, 409)
+	}
+	tunnelPost(t, app, cookie, csrf, "save-server", map[string]any{"server": first, "servers": []tunnelServer{}}, 400)
+	tunnelPost(t, app, cookie, csrf, "save-server", map[string]any{
+		"servers": []tunnelServer{{ID: v.Servers[0].ID, Name: "B", Server: first}, {ID: tunnelLegacyServerID, Name: "A"}},
+	}, 400)
+	cfg, err := loadTunnelConfig(app.devTunnels.dir)
+	if err != nil || len(cfg.Servers) != 2 || cfg.Servers[0].Server != second || cfg.Servers[1].Server != first || cfg.Token != legacy.Token {
+		t.Fatal("rejected server update changed stored credentials or endpoints")
+	}
+	tunnelPost(t, app, cookie, csrf, "save-server", map[string]string{"server": "", "token": "rotated"}, 200)
+	v = tunnelPost(t, app, cookie, csrf, "save-server", map[string]any{
+		"servers": []tunnelServer{{ID: tunnelLegacyServerID, Name: "A"}},
+	}, 200)
+	if len(v.Servers) != 1 || v.Projects[0].ServerID != v.Servers[0].ID {
+		t.Fatal("removing an unused relay changed the project binding")
+	}
+	tunnelPost(t, app, cookie, csrf, "save-server", map[string]string{"server": second}, 200)
+	cfg, err = loadTunnelConfig(app.devTunnels.dir)
+	if err != nil || cfg.Token != "rotated" || cfg.Server != second || cfg.Servers[0].Server != second {
+		t.Fatal("token-only or legacy single-server update failed")
+	}
+}
+
+// TestDevTunnelStaleOpen simulates a second tab editing a confirmed mapping
+// before the first tab submits. Old confirmations must never launch frpc.
+func TestDevTunnelStaleOpen(t *testing.T) {
+	app, f, cookie, csrf := tunnelTestApp(t)
+	post := func(action string, body any, want int) tunnelView {
+		t.Helper()
+		return tunnelPost(t, app, cookie, csrf, action, body, want)
+	}
+	servers := []tunnelServer{{Name: "A", Server: "192.0.2.10:17001"}, {Name: "B", Server: "192.0.2.11:17001"}}
+	v := post("save-server", map[string]any{"servers": servers, "token": "fixture-token"}, 200)
+	servers[0].ID, servers[1].ID = v.Servers[0].ID, v.Servers[1].ID
+	post("cert-generate", struct{}{}, 200)
+	p := tunnelProject{Name: "web", Domain: "docs.example", DurationMinutes: 10, Target: draftTarget, ServerID: servers[0].ID}
+	v = post("save-project", p, 200)
+	p.ID = v.Projects[0].ID
+	post("open", map[string]string{"id": p.ID}, 409)
+	post("open", map[string]string{"id": p.ID, "openRevision": "invalid"}, 409)
+	post("probe", confirmedOpen(v.Projects[0]), 400)
+	change := func(action string, input any) {
+		t.Helper()
+		before := confirmedOpen(v.Projects[0])
+		v = post(action, input, 200)
+		if len(v.Projects[0].OpenRevision) != 64 || v.Projects[0].OpenRevision == before["openRevision"] {
+			t.Fatal("configuration change did not invalidate confirmation", action)
+		}
+		post("open", before, 409)
+	}
+	p.ServerID = servers[1].ID
+	change("save-project", p)
+	masked := v.Servers[1].Server
+	servers[1].Server = "192.1.2.11:17001"
+	change("save-server", map[string]any{"servers": servers})
+	if v.Servers[1].Server != masked {
+		t.Fatal("fixture requires indistinguishable redacted endpoints")
+	}
+	p.ServerID = "" // An old edit client omits the binding; preserve B.
+	p.Domain = "dogs.example"
+	change("save-project", p)
+	p.DurationMinutes++
+	change("save-project", p)
+	change("save-server", map[string]string{"token": "new-token"})
+	change("cert-generate", struct{}{})
+	post("open", confirmedOpen(v.Projects[0]), 200)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	opens := 0
+	for _, q := range f.calls {
+		if q.Action == "open" {
+			opens++
+			if q.Server != servers[1].Server || q.Domain != p.Domain || q.Token != "new-token" || q.DurationSeconds != 660 {
+				t.Fatal("opened a different configuration from the one confirmed")
+			}
+		}
+	}
+	if opens != 1 {
+		t.Fatal("unexpected number of opens", opens)
 	}
 }
 

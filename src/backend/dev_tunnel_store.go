@@ -13,17 +13,25 @@ import (
 
 const tunnelAAD = "opernwrtdocker/dev-tunnels/store/v1"
 
+type tunnelServer struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Server string `json:"server"`
+}
+
 type tunnelProject struct {
 	ID              string `json:"id"`
 	Name            string `json:"name"`
 	Domain          string `json:"domain"`
 	Target          string `json:"target"`
 	DurationMinutes int    `json:"durationMinutes"`
+	ServerID        string `json:"serverId,omitempty"`
 }
 
 type tunnelConfig struct {
 	Server   string          `json:"server"`
 	Token    string          `json:"token"`
+	Servers  []tunnelServer  `json:"servers,omitempty"`
 	Projects []tunnelProject `json:"projects"`
 }
 

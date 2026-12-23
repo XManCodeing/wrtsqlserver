@@ -129,7 +129,7 @@ def main():
         action = lambda op, **kw: api(base+'/'+op, kw)
         state = action('probe', id=project)
         require(not state['enabled'] and state['projects'][0]['state'] == 'closed', 'local probe registered a tunnel')
-        api(base+'/open', {'id':project}, allowed=(403,409))
+        api(base+'/open', {'id':project, 'openRevision':state['projects'][0]['openRevision']}, allowed=(403,409))
         action('cert-generate')
         certs = action('cert-export', confirm=True)  # real API, direct loopback, fixture-only key material
         private(conf/'cert.pem', certs['serverCert']); private(conf/'key.pem', certs['serverKey'])
@@ -140,8 +140,8 @@ def main():
         action('save-server', server=server, token=token)
         action('save-project', **{**draft, 'id':project, 'domain':'fixture.test'})
         fixture_policy(server)
-        action('enable')
-        result = action('open', id=project)
+        state = action('enable')
+        result = action('open', id=project, openRevision=state['projects'][0]['openRevision'])
         require(result['projects'][0]['state'] == 'open', 'registration not confirmed')
         req = "import http.client;c=http.client.HTTPConnection('172.29.251.2',8080,timeout=3);c.request('GET','/',headers={'Host':'fixture.test'});r=c.getresponse();assert r.status==200 and r.read()==b'fixture-only'"
         call(D + ['exec',client,'python3','-B','-c',req])

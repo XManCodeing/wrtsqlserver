@@ -154,15 +154,19 @@ func TestTunnelMappingAndRedisContinuity(t *testing.T) {
 		t.Fatal("missing project")
 	}
 	id := map[string]string{"id": v.Projects[0].ID}
-	if !post("enable", struct{}{}).Enabled {
+	v = post("enable", struct{}{})
+	if !v.Enabled {
 		t.Fatal("not enabled")
 	}
 	for _, action := range []string{"open", "close", "open", "disable"} {
 		var body any = id
-		if action == "disable" {
+		switch action {
+		case "open":
+			body = confirmedOpen(v.Projects[0])
+		case "disable":
 			body = struct{}{}
 		}
-		v := post(action, body)
+		v = post(action, body)
 		if len(v.Projects) != 1 || v.Enabled != (action != "disable") || (v.Projects[0].State == "open") != (action == "open") || (action != "open" && v.Projects[0].State != "closed") {
 			t.Fatalf("%s: runner snapshot did not acknowledge transition", action)
 		}

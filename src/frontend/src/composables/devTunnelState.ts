@@ -1,14 +1,26 @@
 import { canExportCertificate } from '../api'
 
+export interface TunnelServerDraft {
+  id?: string
+  name: string
+  server: string
+}
+export interface TunnelServer {
+  id: string
+  name: string
+  server: string
+}
 export interface TunnelDraft {
   id?: string
   name: string
   domain: string
   target: string
   durationMinutes: number
+  serverId: string
 }
 export interface TunnelProject extends TunnelDraft {
   id: string
+  openRevision: string
   state: string
   expiresAt: number
   targetAllowed?: boolean
@@ -16,6 +28,7 @@ export interface TunnelProject extends TunnelDraft {
 export interface TunnelStatus {
   server: string
   serverSet: boolean
+  servers: TunnelServer[]
   tokenSet: boolean
   enabled: boolean
   runnerAvailable: boolean
@@ -27,11 +40,25 @@ export interface TunnelStatus {
 }
 export interface TunnelBundle { serverCert: string; serverKey: string; caCert: string }
 
+/** 生成项目表单草稿。
+ * @param row 已有项目；缺省为新建。
+ * @param copy 为 true 时作为副本，不带项目 ID。
+ * @returns 可编辑草稿；域名保持空，避免回填脱敏值。
+ */
 export function projectDraft(row?: TunnelProject, copy = false): TunnelDraft {
-  if (!row) return { name: '', domain: '', target: '', durationMinutes: 30 }
+  if (!row) return { name: '', domain: '', target: '', durationMinutes: 30, serverId: '' }
   // Domain from status is display-redacted; never put it back into the save form.
   return { ...(copy ? {} : { id: row.id }), name: copy ? `${row.name} 副本` : row.name,
-    domain: '', target: row.target, durationMinutes: row.durationMinutes }
+    domain: '', target: row.target, durationMinutes: row.durationMinutes, serverId: row.serverId || '' }
+}
+
+/** 把状态里的服务器转成设置表单行。
+ * @param servers 已脱敏的服务器列表。
+ * @returns 地址留空、保存时表示保留原值的草稿。
+ */
+export function serverDrafts(servers: TunnelServer[] | undefined): TunnelServerDraft[] {
+  const rows = (servers ?? []).map(item => ({ id: item.id, name: item.name, server: '' }))
+  return rows.length ? rows : [{ name: '', server: '' }]
 }
 
 export function stateLabel(state: string): string {

@@ -12,9 +12,9 @@ const tmp = await mkdtemp(join(tmpdir(), 'dev-tunnels-ui-'))
 const outDir = join(tmp, 'dist')
 const target = '192.168.10.40:3000'
 const manualTarget = '192.168.10.57:11434'
-const base = { target, durationMinutes: 30, expiresAt: 0 }
+const base = { target, durationMinutes: 30, expiresAt: 0, openRevision: 'a'.repeat(64) }
 const projects = ['open', 'closing', 'unknown'].map((state, i) => ({ ...base, id: `fixture-${i}`, name: `Fixture ${state}`, domain: `${state}.example.invalid`, state }))
-const snapshot = () => ({ server: '', serverSet: false, tokenSet: false, enabled: false, runnerAvailable: true, isolated: true, targetLan: '192.168.10.0/24', targets: [target], projects, certExpiresAt: '' })
+const snapshot = () => ({ server: '', serverSet: false, servers: [], tokenSet: false, enabled: false, runnerAvailable: true, isolated: true, targetLan: '192.168.10.0/24', targets: [target], projects, certExpiresAt: '' })
 const fakeSession = 'synthetic-session-only'
 let server, closing, timeout
 async function stop() {

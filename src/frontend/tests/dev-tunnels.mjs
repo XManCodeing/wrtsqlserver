@@ -20,11 +20,11 @@ for (const hostname of ['localhost.example', '10.1.1.1', '127.0.0.256', '127.1.2
 assert.equal(canExportCertificate(false, http('localhost')), false)
 assert.equal(canExportCertificate(true, { hostname: '', protocol: 'file:' }), false)
 assert.equal(canExportCertificate(true, { hostname: 'admin.example', protocol: 'https:' }), true)
-const row = { id: 'p1', name: 'Docs', domain: 'do*s.example', target: '192.0.2.10:3000', durationMinutes: 30, state: 'open', expiresAt: 100 }
-assert.deepEqual(state.projectDraft(row, true), { name: 'Docs 副本', domain: '', target: row.target, durationMinutes: 30 })
-assert.deepEqual(state.projectDraft(row), { id: row.id, name: row.name, domain: '', target: row.target, durationMinutes: row.durationMinutes })
+const row = { id: 'p1', name: 'Docs', domain: 'do*s.example', target: '192.0.2.10:3000', durationMinutes: 30, serverId: 'legacy', openRevision: 'a'.repeat(64), state: 'open', expiresAt: 100 }
+assert.deepEqual(state.projectDraft(row, true), { name: 'Docs 副本', domain: '', target: row.target, durationMinutes: 30, serverId: 'legacy' })
+assert.deepEqual(state.projectDraft(row), { id: row.id, name: row.name, domain: '', target: row.target, durationMinutes: row.durationMinutes, serverId: 'legacy' })
 assert.equal(state.stateLabel('__proto__'), '未知状态')
-const snapshot = { enabled: false, server: '192.***.***.1:7000', serverSet: true, tokenSet: false, runnerAvailable: true, isolated: true, certExpiresAt: '', targets: [row.target], projects: [row] }
+const snapshot = { enabled: false, server: '192.***.***.1:7000', serverSet: true, servers: [{ id: 'legacy', name: '默认', server: '192.***.***.1:7000' }], tokenSet: false, runnerAvailable: true, isolated: true, certExpiresAt: '', targets: [row.target], projects: [row] }
 const calls = []
 const bundle = { serverCert: 'mock-certificate', serverKey: 'mock-key', caCert: 'mock-ca' }
 globalThis.window = { location: http('192.0.2.1'), isSecureContext: false, setTimeout, clearTimeout }
@@ -37,15 +37,16 @@ await assert.rejects(api.exportTunnelCertificate(), /HTTPS/)
 assert.equal(calls.length, 0)
 window.location = http('localhost'); window.isSecureContext = true
 setCsrfToken('mock-csrf')
-assert.deepEqual(await api.devTunnels(), snapshot); assert.deepEqual(await api.saveTunnelServer(''), snapshot); assert.deepEqual(await api.saveTunnelServer('192.0.2.1:7000', 'mock-token'), snapshot)
+assert.deepEqual(await api.devTunnels(), snapshot); assert.deepEqual(await api.saveTunnelServer(''), snapshot); assert.deepEqual(await api.saveTunnelServer('192.0.2.1:7000', 'mock-token'), snapshot); assert.deepEqual(await api.saveTunnelServers([{ id: 'legacy', name: '默认', server: '' }], 'mock-token'), snapshot)
 assert.equal('revealTunnelServer' in api, false)
 const draft = state.projectDraft(row); assert.deepEqual(await api.saveTunnelProject(draft), snapshot)
-for (const action of ['open', 'close', 'probe', 'delete-project']) assert.deepEqual(await api.tunnelProjectAction(action, row.id), snapshot)
+assert.deepEqual(await api.openTunnelProject(row.id, row.openRevision), snapshot)
+for (const action of ['close', 'probe', 'delete-project']) assert.deepEqual(await api.tunnelProjectAction(action, row.id), snapshot)
 assert.deepEqual(await api.tunnelAction('cert-generate'), snapshot)
 assert.deepEqual(await api.exportTunnelCertificate(), bundle)
 assert.equal(calls[0].method, 'GET')
-const actions = ['save-server', 'save-server', 'save-project', 'open', 'close', 'probe', 'delete-project', 'cert-generate', 'cert-export']
-const bodies = [{ server: '' }, { server: '192.0.2.1:7000', token: 'mock-token' }, draft, ...Array(4).fill({ id: row.id }), {}, { confirm: true }]
+const actions = ['save-server', 'save-server', 'save-server', 'save-project', 'open', 'close', 'probe', 'delete-project', 'cert-generate', 'cert-export']
+const bodies = [{ server: '' }, { server: '192.0.2.1:7000', token: 'mock-token' }, { servers: [{ id: 'legacy', name: '默认', server: '' }], token: 'mock-token' }, draft, { id: row.id, openRevision: row.openRevision }, ...Array(3).fill({ id: row.id }), {}, { confirm: true }]
 calls.forEach((call, i) => {
   assert.equal(call.credentials, 'same-origin'); assert.equal(call.mode, 'same-origin'); assert.equal(call.redirect, 'error'); assert.equal(call.cache, 'no-store')
   assert.equal(call.path, '/api/dev-tunnels' + (i ? `/${actions[i - 1]}` : ''))
@@ -91,6 +92,12 @@ assert.equal(model.busy.value, 'close:p1'); assert.equal(model.blocked.value, tr
 assert.equal(await model.submit('probe:p1', async () => { throw Error('must not send') }), false)
 finish(saved); assert.equal(await write, true); assert.equal(model.status.value, saved)
 assert.equal(model.blocked.value, false); assert.equal(pending.length, 0, 'successful POST directly adopts the confirmed snapshot')
+for (const openRevision of [undefined, '', 'broken']) {
+  const invalid = { ...snapshot, projects: [{ ...row, openRevision }] }
+  assert.equal(await model.submit('save-project', async () => invalid), false, 'missing or malformed confirmation must block opening')
+  assert.equal(model.blocked.value, true)
+  pending.shift().resolve(snapshot); await tick()
+}
 assert.equal(await model.submit('probe:p1', async () => ({ ok: true })), false, 'probe is not an {ok} response')
 assert.equal(model.blocked.value, true); pending.shift().resolve(snapshot); await tick()
 const last = model.refresh(); unmounted(); pending.shift().resolve({ ...snapshot, enabled: true }); await last
@@ -102,6 +109,8 @@ let fail = false
 const mock = {
   saveTunnelProject: async input => { posts.push(input); if (fail) throw Error('failed') },
   saveTunnelServer: async () => { if (fail) throw Error('failed') },
+  saveTunnelServers: async servers => { posts.push(servers); if (fail) throw Error('failed') },
+  openTunnelProject: async (id, openRevision) => posts.push({ id, openRevision }),
   tunnelProjectAction: async action => posts.push(action),
 }
 const localModel = { ...model, status: ref({ ...snapshot }), blocked: ref(false), busy: ref(''), visible: () => true,
@@ -114,16 +123,16 @@ const handlers = load('../src/components/DevTunnelsPage.vue', {
     ElMessage: { success() {}, error() {} },
     ElMessageBox: { confirm: async (...args) => alerts.push(args) },
   },
-}, src => src.match(/<script setup lang="ts">([\s\S]+?)<\/script>/)[1] + '\nexport { settings, edit, draft, dialog, server, token, dismiss, save, projectAction, canOpen, canProbe, canClose, isClosed, serverDisplay, currentDomain, suggestTargets, targetHelp, validation }')
-assert.equal(handlers.serverDisplay.value, '192.***.***.1:7000')
+}, src => src.match(/<script setup lang="ts">([\s\S]+?)<\/script>/)[1] + '\nexport { settings, edit, draft, dialog, servers, removeServer, token, dismiss, save, projectAction, canOpen, canProbe, canClose, isClosed, serverDisplay, currentDomain, suggestTargets, targetHelp, validation }')
+assert.equal(handlers.serverDisplay.value, '默认 192.***.***.1:7000')
 assert.equal(handlers.revealServer, undefined)
-handlers.edit(row); assert.equal(handlers.draft.value.domain, ''); assert.equal(handlers.currentDomain.value, 'do*s.example')
+handlers.edit(row); assert.equal(handlers.draft.value.domain, ''); assert.equal(handlers.draft.value.serverId, 'legacy'); assert.equal(handlers.currentDomain.value, 'do*s.example')
 handlers.edit(row, true); assert.equal(posts.filter(p => typeof p === 'object' && p.name).length, 0); await handlers.save(); assert.equal(posts.filter(p => typeof p === 'object' && p.name).length, 1)
 assert.equal(posts.find(p => p?.name)?.domain, ''); assert.equal(posts.find(p => p?.name)?.id, undefined); assert.equal(handlers.dialog.value, null)
 handlers.edit(row, true); handlers.draft.value.domain = 'copy.example'; fail = true; await handlers.save(); assert.equal(handlers.dialog.value, 'project'); assert.equal(handlers.draft.value.domain, 'copy.example')
 fail = false; await handlers.save(); assert.equal(handlers.dialog.value, null); assert.equal(posts.at(-1).id, undefined); assert.equal(posts.includes('probe'), false)
-handlers.settings(); handlers.token.value = 'fake'; handlers.server.value = '192.0.2.1:7000'; fail = true; await handlers.save()
-assert.equal(handlers.server.value, '192.0.2.1:7000'); assert.equal(handlers.token.value, 'fake'); handlers.dismiss(); assert.equal(handlers.token.value, '')
+handlers.settings(); handlers.token.value = 'fake'; handlers.servers.value[0].name = '国内'; handlers.servers.value[0].server = '192.0.2.1:7000'; fail = true; await handlers.save()
+assert.equal(handlers.servers.value[0].server, '192.0.2.1:7000'); assert.equal(handlers.token.value, 'fake'); handlers.dismiss(); assert.equal(handlers.token.value, '')
 await handlers.projectAction(row, 'close'); assert.equal(alerts.length, 0); assert.equal(posts.at(-1), 'close')
 const closed = { ...row, state: 'closed', domain: '' }
 localModel.status.value = { ...snapshot, projects: [closed] }
@@ -169,6 +178,20 @@ assert.equal(handlers.canProbe(manual), true); assert.equal(handlers.canOpen(man
 assert.equal(handlers.canProbe({ ...row, targetAllowed: false }), false, 'server decision overrides presets')
 await handlers.projectAction(manual, 'probe'); await handlers.projectAction(manual, 'open')
 assert.match(alerts.at(-1)[0], /10080 分钟/)
-assert.deepEqual(posts.slice(-2), ['probe', 'open'])
+assert.deepEqual(posts.slice(-2), ['probe', { id: manual.id, openRevision: manual.openRevision }])
+// A poll can replace the snapshot while the confirmation dialog is still on screen.
+// Even indistinguishable masked endpoints must require another explicit confirmation.
+const beforeChange = posts.length
+const opening = handlers.projectAction(manual, 'open')
+const changed = { ...manual, openRevision: 'b'.repeat(64) }
+localModel.status.value = { ...localModel.status.value, projects: [changed] }
+await opening
+assert.equal(posts.length, beforeChange)
+assert.match(localModel.operationError.value, /重新确认/)
+await handlers.projectAction(changed, 'open')
+assert.deepEqual(posts.at(-1), { id: manual.id, openRevision: changed.openRevision })
+assert.equal(posts.length, beforeChange + 1)
+handlers.settings(); handlers.removeServer(0); await handlers.save()
+assert.deepEqual(posts.at(-1), [], 'deleting the only relay submits an explicit empty list')
 cleanup.forEach(fn => fn())
 console.log('Dev tunnels: backend-redacted server/domain display, isolated TCP probe, confirmed POST snapshots, transition guards, secure export, copy and recovery passed')
